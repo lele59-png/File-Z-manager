@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">File Z Manager</string>
+    <string name="cd_app_logo">Logo File Z Manager</string>
+    <string name="cd_back">Kembali</string>
+    <string name="cd_pick_folder">Pilih folder dari peranti</string>
+    <string name="cd_pick_files">Tambah fail dari peranti</string>
+    <string name="cd_create_folder">Cipta folder baharu</string>
+    <string name="cd_create_file">Cipta fail baharu</string>
+    <string name="cd_search">Cari fail</string>
+    <string name="cd_clear">Padam</string>
+    <string name="cd_more_options">Pilihan lain</string>
+    <string name="cd_toggle_token">Papar atau sembunyi token</string>
+    <string name="cd_paste_token">Tampal token dari papan keratan</string>
+    <string name="cd_open_github">Buka repositori di GitHub</string>
+    <string name="cd_copy_url">Salin pautan repositori</string>
+    <string name="cd_refresh">Muat semula</string>
+    <string name="cd_toggle_theme">Tukar tema gelap atau cerah</string>
+    <string name="cd_select_all">Pilih semua fail</string>
+    <string name="cd_delete">Padam item</string>
+    <string name="cd_preview">Pratonton fail</string>
+    <string name="cd_rename">Tukar nama</string>
+    <string name="cd_close">Tutup</string>
+</resources>

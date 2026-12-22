@@ -1,0 +1,6 @@
+{
+  "name": "File Z Manager",
+  "description": "Pengurus fail Android yang boleh mencipta repositori GitHub dan menolak folder serta semua jenis fail dalam satu proses melalui token ghp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
