@@ -27,13 +27,13 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Pasang platform & build-tools Android
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager --install "platforms;android-37" "build-tools;37.0.0"
+          SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          echo "Guna: $SDKMANAGER"
+          (yes || true) | "$SDKMANAGER" --licenses > /dev/null || true
+          (yes || true) | "$SDKMANAGER" --install "platforms;android-37" "build-tools;37.0.0"
+          "$SDKMANAGER" --list_installed | grep -E "platforms;android-37|build-tools;37" || true
 
       - name: Tetapkan versi & nama APK
         run: |
@@ -101,4 +101,3 @@ jobs:
       - name: Bersihkan keystore
         if: always()
         run: rm -f "$GITHUB_WORKSPACE/my-upload-key.jks"
-        
