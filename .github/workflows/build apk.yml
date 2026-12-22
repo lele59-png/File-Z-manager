@@ -32,8 +32,20 @@ jobs:
           SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
           echo "Guna: $SDKMANAGER"
           (yes || true) | "$SDKMANAGER" --licenses > /dev/null || true
-          (yes || true) | "$SDKMANAGER" --install "platforms;android-37" "build-tools;37.0.0"
-          "$SDKMANAGER" --list_installed | grep -E "platforms;android-37|build-tools;37" || true
+
+          if (yes || true) | "$SDKMANAGER" --install "platforms;android-37" "build-tools;37.0.0"; then
+            echo "SDK_TARGET=37" >> "$GITHUB_ENV"
+            echo "Platform 37 dipasang (stable)."
+          elif (yes || true) | "$SDKMANAGER" --channel=3 --install "platforms;android-37" "build-tools;37.0.0"; then
+            echo "SDK_TARGET=37" >> "$GITHUB_ENV"
+            echo "Platform 37 dipasang (channel 3)."
+          else
+            echo "Platform 37 tiada. Guna platform 36 sebagai gantian."
+            (yes || true) | "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0"
+            echo "SDK_TARGET=36" >> "$GITHUB_ENV"
+          fi
+
+          "$SDKMANAGER" --list_installed | grep -E "platforms;android-|build-tools;3" || true
 
       - name: Tetapkan versi & nama APK
         run: |
@@ -43,7 +55,12 @@ jobs:
 
           sed -i -E "s/versionCode = [0-9]+/versionCode = ${GITHUB_RUN_NUMBER}/" app/build.gradle.kts
           sed -i -E "s/versionName = \"[^\"]*\"/versionName = \"${VERSION_NAME}\"/" app/build.gradle.kts
-          grep -E "versionCode|versionName" app/build.gradle.kts
+          if [ "$SDK_TARGET" = "36" ]; then
+            sed -i -E 's/release\(37\)/release(36)/' app/build.gradle.kts
+            sed -i -E 's/targetSdk = 37/targetSdk = 36/' app/build.gradle.kts
+            echo "compileSdk/targetSdk ditukar kepada 36 untuk build ini."
+          fi
+          grep -E "versionCode|versionName|compileSdk|targetSdk" app/build.gradle.kts
 
       - name: Sediakan keystore
         env:
