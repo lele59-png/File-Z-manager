@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -174,14 +176,32 @@ fun AccountScreen(
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
                             MonoBadge(
                                 text = account.tokenPrefixType,
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 contentColor = MaterialTheme.colorScheme.primary
                             )
+                            MonoBadge(
+                                text = if (account.hasDeleteRepoScope) "delete_repo OK" else "tiada delete_repo",
+                                containerColor = if (account.hasDeleteRepoScope) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.tertiaryContainer
+                                },
+                                contentColor = if (account.hasDeleteRepoScope) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                }
+                            )
                             if (account.scopes.isNotEmpty()) {
-                                account.scopes.take(3).forEach { scope ->
+                                account.scopes.take(2).forEach { scope ->
                                     MonoBadge(text = "scope:$scope")
                                 }
                             }
@@ -319,7 +339,7 @@ fun AccountScreen(
                     }
 
                     OutlinedButton(
-                        onClick = { onOpenUrl("https://github.com/settings/tokens/new?scopes=repo&description=FileZManager") },
+                        onClick = { onOpenUrl("https://github.com/settings/tokens/new?scopes=repo,delete_repo&description=FileZManager") },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -345,7 +365,7 @@ fun AccountScreen(
                 ) {
                     Text("Skop Diperlukan (Classic Token)", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        text = "• Tandakan skop 'repo' supaya File Z Manager boleh mencipta repositori baharu (Awam/Peribadi) dan menolak semua jenis fail.\n• Token anda tidak pernah dihantar ke mana-mana pelayan lain selain api.github.com.",
+                        text = "• Skop 'repo' untuk mencipta repo baharu, muat naik fail/folder, senaraikan kandungan repo serta padam fail/folder.\n• Skop 'delete_repo' (pilihan) diperlukan jika anda mahu memadam keseluruhan repositori terus dari APK.\n• Token anda tidak pernah dihantar ke mana-mana pelayan lain selain api.github.com.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -36,10 +36,12 @@ import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderSpecial
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -155,6 +157,7 @@ fun FilesScreen(
     onSimulateCurrentFolder: () -> Unit,
     onClosePreview: () -> Unit,
     onStageAndPush: () -> Unit,
+    onToggleDarkMode: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showCreateFolderDialog by remember { mutableStateOf(false) }
@@ -189,6 +192,7 @@ fun FilesScreen(
     Box(modifier = modifier.fillMaxSize()) {
         if (showPermissionPrompt) {
             StoragePermissionHome(
+                isDarkMode = uiState.isDarkMode,
                 savedFolders = savedFolders,
                 standaloneFiles = uiState.standaloneFiles,
                 onRequestStoragePermission = onRequestStoragePermission,
@@ -197,7 +201,8 @@ fun FilesScreen(
                 onOpenSavedFolder = onOpenSavedFolder,
                 onRemoveSavedFolder = onRemoveSavedFolder,
                 onRemoveStandaloneFile = onRemoveStandaloneFile,
-                onProceedToPush = onStageAndPush
+                onProceedToPush = onStageAndPush,
+                onToggleDarkMode = onToggleDarkMode
             )
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -259,6 +264,16 @@ fun FilesScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.SelectAll,
                                     contentDescription = stringResource(R.string.cd_select_all)
+                                )
+                            }
+                            IconButton(
+                                onClick = onToggleDarkMode,
+                                modifier = Modifier.testTag("files_theme_toggle_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (uiState.isDarkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                    contentDescription = stringResource(R.string.cd_toggle_theme),
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                             }
                             IconButton(
@@ -750,6 +765,7 @@ fun FilesScreen(
 
 @Composable
 private fun StoragePermissionHome(
+    isDarkMode: Boolean,
     savedFolders: List<SavedFolderEntity>,
     standaloneFiles: List<StagedFile>,
     onRequestStoragePermission: () -> Unit,
@@ -758,7 +774,8 @@ private fun StoragePermissionHome(
     onOpenSavedFolder: (SavedFolderEntity) -> Unit,
     onRemoveSavedFolder: (String) -> Unit,
     onRemoveStandaloneFile: (StagedFile) -> Unit,
-    onProceedToPush: () -> Unit
+    onProceedToPush: () -> Unit,
+    onToggleDarkMode: () -> Unit
 ) {
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -772,7 +789,7 @@ private fun StoragePermissionHome(
             ) {
                 FileZBrandMark(size = 44.dp)
                 Spacer(modifier = Modifier.width(12.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "File Z Manager",
                         style = MaterialTheme.typography.headlineMedium
@@ -781,6 +798,16 @@ private fun StoragePermissionHome(
                         text = "Senaraikan semua fail & folder storan telefon",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = onToggleDarkMode,
+                    modifier = Modifier.testTag("files_home_theme_toggle_button")
+                ) {
+                    Icon(
+                        imageVector = if (isDarkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                        contentDescription = stringResource(R.string.cd_toggle_theme),
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
             }

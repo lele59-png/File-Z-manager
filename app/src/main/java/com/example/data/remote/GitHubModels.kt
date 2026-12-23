@@ -141,3 +141,72 @@ data class GitCommitSummary(
 data class GitHubErrorBody(
     val message: String? = null
 )
+
+@JsonClass(generateAdapter = true)
+data class GitHubContentItem(
+    val name: String,
+    val path: String,
+    val sha: String,
+    val size: Long = 0L,
+    val type: String, // "file", "dir", "symlink", "submodule"
+    @Json(name = "html_url") val htmlUrl: String? = null,
+    @Json(name = "download_url") val downloadUrl: String? = null,
+    val content: String? = null,
+    val encoding: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class DeleteContentRequest(
+    val message: String,
+    val sha: String,
+    val branch: String
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubTreeReadResponse(
+    val sha: String,
+    val tree: List<GitHubTreeReadEntry> = emptyList(),
+    val truncated: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubTreeReadEntry(
+    val path: String,
+    val mode: String = "100644",
+    val type: String, // "blob", "tree", "commit"
+    val sha: String,
+    val size: Long? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubBranchInfo(
+    val name: String
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubCommitListItem(
+    val sha: String,
+    @Json(name = "html_url") val htmlUrl: String? = null,
+    val commit: GitHubCommitDetail,
+    val author: GitHubCommitUser? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubCommitDetail(
+    val message: String,
+    val author: GitHubCommitAuthor? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubCommitAuthor(
+    val name: String? = null,
+    val email: String? = null,
+    val date: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubCommitUser(
+    val login: String,
+    @Json(name = "avatar_url") val avatarUrl: String? = null
+)
+

@@ -22,6 +22,8 @@ import com.example.data.local.PushHistoryEntity
 import com.example.data.local.SavedFolderEntity
 import com.example.data.local.SecureTokenStore
 import com.example.data.remote.GitHubClient
+import com.example.data.remote.GitHubCommitListItem
+import com.example.data.remote.GitHubContentItem
 import com.example.data.remote.GitHubRepo
 import com.example.data.repository.AuthenticatedAccount
 import com.example.data.repository.GitHubPushRepository
@@ -139,6 +141,29 @@ data class FileZUiState(
     val pushLogs: List<PushLogEntry> = emptyList(),
     val lastPushSuccess: PushSuccessResult? = null,
     val lastPushError: String? = null,
+
+    // Existing GitHub Repo Explorer & Delete
+    val pushSubTab: Int = 0, // 0 = Upload / Push, 1 = Repo GitHub
+    val repoSearchQuery: String = "",
+    val browsingRepo: GitHubRepo? = null,
+    val browsingBranch: String = "main",
+    val browsingBranches: List<String> = emptyList(),
+    val browsingPath: String = "",
+    val remoteItems: List<GitHubContentItem> = emptyList(),
+    val isLoadingRemote: Boolean = false,
+    val isMutatingRemote: Boolean = false,
+    val remoteError: String? = null,
+    val remotePreviewItem: GitHubContentItem? = null,
+    val remotePreviewContent: String? = null,
+    val isLoadingRemotePreview: Boolean = false,
+
+    // GitHub Commit History Viewer (Repo or File)
+    val commitHistoryRepo: GitHubRepo? = null,
+    val commitHistoryBranch: String = "main",
+    val commitHistoryPath: String? = null,
+    val commitHistoryItems: List<GitHubCommitListItem> = emptyList(),
+    val isLoadingCommitHistory: Boolean = false,
+    val commitHistoryError: String? = null,
 
     // Activity Log per-file inspection
     val selectedHistoryForLogs: PushHistoryEntity? = null,
@@ -387,7 +412,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 account = null,
                 userRepos = emptyList(),
                 selectedExistingRepo = null,
-                tokenError = null
+                tokenError = null,
+                browsingRepo = null,
+                browsingBranches = emptyList(),
+                browsingPath = "",
+                remoteItems = emptyList(),
+                remoteError = null,
+                remotePreviewItem = null,
+                remotePreviewContent = null,
+                commitHistoryRepo = null,
+                commitHistoryPath = null,
+                commitHistoryItems = emptyList(),
+                commitHistoryError = null
             )
         }
         emitToast("Token diputuskan dari peranti.")
@@ -402,10 +438,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val keptSelection = state.selectedExistingRepo?.let { sel ->
                         repos.firstOrNull { it.id == sel.id }
                     } ?: repos.firstOrNull()
+                    val keptBrowsing = state.browsingRepo?.let { cur ->
+                        repos.firstOrNull { it.id == cur.id }
+                    }
                     state.copy(
                         isLoadingRepos = false,
                         userRepos = repos,
-                        selectedExistingRepo = keptSelection
+                        selectedExistingRepo = keptSelection,
+                        browsingRepo = keptBrowsing
                     )
                 }
             }.onFailure { err ->
@@ -638,7 +678,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             BrowserSource.LOCAL_STORAGE -> {
                 if (!state.hasStoragePermission) {
                     if (state.standaloneFiles.isNotEmpty()) {
-                        _uiState.update { it.copy(stagedFiles = it.standaloneFiles, activeTab = AppTab.PUSH) }
+                        _uiState.update { it.copy(stagedFiles = it.standaloneFiles, activeTab = AppTab.PUSH, pushSubTab = 0) }
                     } else {
                         emitToast("Sila beri akses storan telefon atau pilih fail.")
                     }
@@ -677,7 +717,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             stagedFiles = merged,
                             stagedSourceLabel = sourceLabel,
                             newRepoName = if (it.newRepoName.isBlank() && suggestedRepoName.isNotBlank()) suggestedRepoName else it.newRepoName,
-                            activeTab = AppTab.PUSH
+                            activeTab = AppTab.PUSH,
+                            pushSubTab = 0
                         )
                     }
                     emitToast("${merged.size} fail sedia untuk di-push.")
@@ -718,7 +759,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     stagedScanStatus = "",
                     stagedFiles = merged,
                     stagedSourceLabel = "${selectedNodes.size} item dari ${state.currentTreeName}",
-                    activeTab = AppTab.PUSH
+                    activeTab = AppTab.PUSH,
+                    pushSubTab = 0
                 )
             }
             emitToast("${merged.size} fail sedia untuk di-push.")
@@ -746,7 +788,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     stagedScanStatus = "",
                     stagedFiles = merged,
                     stagedSourceLabel = it.currentTreeName,
-                    activeTab = if (openPushTab) AppTab.PUSH else it.activeTab
+                    activeTab = if (openPushTab) AppTab.PUSH else it.activeTab,
+                    pushSubTab = if (openPushTab) 0 else it.pushSubTab
                 )
             }
         }
@@ -1068,6 +1111,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     emitToast("Berjaya push ${success.fileCount} fail ke ${success.repoFullName}!")
                     refreshRepos()
+                    if (_uiState.value.browsingRepo?.fullName == success.repoFullName) {
+                        refreshRemoteDirectory()
+                    }
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
                     _uiState.update {
@@ -1104,6 +1150,328 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             dao.clearPushHistory()
             emitToast("Sejarah push dikosongkan.")
+        }
+    }
+
+    // ---- Existing GitHub Repo Explorer & Delete ----
+
+    fun setPushSubTab(index: Int) {
+        _uiState.update { it.copy(pushSubTab = index.coerceIn(0, 1)) }
+        if (index == 1 && _uiState.value.account != null && _uiState.value.userRepos.isEmpty()) {
+            refreshRepos()
+        }
+    }
+
+    fun updateRepoSearchQuery(query: String) {
+        _uiState.update { it.copy(repoSearchQuery = query) }
+    }
+
+    fun openRemoteRepo(repo: GitHubRepo) {
+        val initialBranch = repo.defaultBranch.ifBlank { "main" }
+        _uiState.update {
+            it.copy(
+                pushSubTab = 1,
+                browsingRepo = repo,
+                browsingBranch = initialBranch,
+                browsingBranches = listOf(initialBranch),
+                browsingPath = "",
+                remoteItems = emptyList(),
+                remoteError = null,
+                remotePreviewItem = null,
+                remotePreviewContent = null
+            )
+        }
+        loadRemoteDirectory(repo, initialBranch, "")
+        viewModelScope.launch {
+            repository.fetchRepoBranches(repo.owner.login, repo.name)
+                .onSuccess { branches ->
+                    if (branches.isNotEmpty() && _uiState.value.browsingRepo?.id == repo.id) {
+                        _uiState.update { state ->
+                            val resolved = if (state.browsingBranch in branches) state.browsingBranch else branches.first()
+                            state.copy(browsingBranches = branches, browsingBranch = resolved)
+                        }
+                    }
+                }
+        }
+    }
+
+    fun closeRemoteRepo() {
+        _uiState.update {
+            it.copy(
+                browsingRepo = null,
+                browsingBranches = emptyList(),
+                browsingPath = "",
+                remoteItems = emptyList(),
+                remoteError = null,
+                remotePreviewItem = null,
+                remotePreviewContent = null
+            )
+        }
+    }
+
+    fun selectRemoteBranch(branch: String) {
+        val repo = _uiState.value.browsingRepo ?: return
+        if (branch.isBlank() || branch == _uiState.value.browsingBranch) return
+        _uiState.update { it.copy(browsingBranch = branch, remoteError = null) }
+        loadRemoteDirectory(repo, branch, _uiState.value.browsingPath)
+    }
+
+    fun navigateRemoteIntoDir(item: GitHubContentItem) {
+        val repo = _uiState.value.browsingRepo ?: return
+        if (item.type != "dir") {
+            openRemoteFilePreview(item)
+            return
+        }
+        val branch = _uiState.value.browsingBranch
+        _uiState.update { it.copy(browsingPath = item.path, remoteError = null) }
+        loadRemoteDirectory(repo, branch, item.path)
+    }
+
+    fun navigateRemoteToPath(path: String) {
+        val repo = _uiState.value.browsingRepo ?: return
+        val clean = path.trim('/')
+        _uiState.update { it.copy(browsingPath = clean, remoteError = null) }
+        loadRemoteDirectory(repo, _uiState.value.browsingBranch, clean)
+    }
+
+    fun navigateRemoteUp(): Boolean {
+        val state = _uiState.value
+        val repo = state.browsingRepo ?: return false
+        if (state.browsingPath.isBlank()) {
+            closeRemoteRepo()
+            return true
+        }
+        val parent = state.browsingPath.trim('/').substringBeforeLast('/', missingDelimiterValue = "")
+        _uiState.update { it.copy(browsingPath = parent, remoteError = null) }
+        loadRemoteDirectory(repo, state.browsingBranch, parent)
+        return true
+    }
+
+    fun refreshRemoteDirectory() {
+        val state = _uiState.value
+        val repo = state.browsingRepo ?: return
+        loadRemoteDirectory(repo, state.browsingBranch, state.browsingPath)
+    }
+
+    private fun loadRemoteDirectory(repo: GitHubRepo, branch: String, path: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingRemote = true, remoteError = null) }
+            repository.fetchRepoContents(repo.owner.login, repo.name, path, branch)
+                .onSuccess { items ->
+                    if (_uiState.value.browsingRepo?.id == repo.id && _uiState.value.browsingPath == path && _uiState.value.browsingBranch == branch) {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingRemote = false,
+                                remoteItems = items,
+                                remoteError = null
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    if (_uiState.value.browsingRepo?.id == repo.id) {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingRemote = false,
+                                remoteError = err.localizedMessage ?: "Gagal memuat kandungan repositori."
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun openRemoteFilePreview(item: GitHubContentItem) {
+        val repo = _uiState.value.browsingRepo ?: return
+        val branch = _uiState.value.browsingBranch
+        _uiState.update {
+            it.copy(
+                remotePreviewItem = item,
+                remotePreviewContent = null,
+                isLoadingRemotePreview = true
+            )
+        }
+        viewModelScope.launch {
+            repository.fetchRemoteFileTextPreview(repo.owner.login, repo.name, item.path, branch)
+                .onSuccess { text ->
+                    _uiState.update {
+                        it.copy(
+                            remotePreviewContent = text,
+                            isLoadingRemotePreview = false
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            remotePreviewContent = err.localizedMessage ?: "Tidak dapat memaparkan pratonton fail ini.",
+                            isLoadingRemotePreview = false
+                        )
+                    }
+                }
+        }
+    }
+
+    fun closeRemoteFilePreview() {
+        _uiState.update {
+            it.copy(
+                remotePreviewItem = null,
+                remotePreviewContent = null,
+                isLoadingRemotePreview = false
+            )
+        }
+    }
+
+    fun prepareUploadToCurrentRemoteLocation(repo: GitHubRepo, branch: String, path: String) {
+        val cleanPath = path.trim('/')
+        _uiState.update {
+            it.copy(
+                createNewRepo = false,
+                selectedExistingRepo = repo,
+                branchName = branch.ifBlank { repo.defaultBranch.ifBlank { "main" } },
+                remotePrefix = cleanPath,
+                lastPushError = null,
+                pushSubTab = 0
+            )
+        }
+        val targetDesc = if (cleanPath.isEmpty()) repo.fullName else "${repo.fullName}/$cleanPath"
+        emitToast("Sedia upload ke $targetDesc ($branch)")
+    }
+
+    fun deleteRemoteFileItem(item: GitHubContentItem) {
+        val state = _uiState.value
+        val repo = state.browsingRepo ?: return
+        val branch = state.browsingBranch
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingRemote = true, remoteError = null) }
+            repository.deleteRemoteFile(repo.owner.login, repo.name, item, branch)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isMutatingRemote = false,
+                            remotePreviewItem = if (it.remotePreviewItem?.path == item.path) null else it.remotePreviewItem,
+                            remotePreviewContent = if (it.remotePreviewItem?.path == item.path) null else it.remotePreviewContent
+                        )
+                    }
+                    emitToast("Fail '${item.name}' dipadam dari ${repo.name}.")
+                    refreshRemoteDirectory()
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Gagal memadam fail."
+                    _uiState.update { it.copy(isMutatingRemote = false, remoteError = msg) }
+                    emitToast(msg)
+                }
+        }
+    }
+
+    fun deleteRemoteFolderItem(item: GitHubContentItem) {
+        val state = _uiState.value
+        val repo = state.browsingRepo ?: return
+        val branch = state.browsingBranch
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingRemote = true, remoteError = null) }
+            repository.deleteRemoteFolderAtomic(repo.owner.login, repo.name, item.path, branch)
+                .onSuccess { count ->
+                    _uiState.update { it.copy(isMutatingRemote = false) }
+                    emitToast("Folder '${item.name}' ($count fail) berjaya dipadam.")
+                    refreshRemoteDirectory()
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Gagal memadam folder."
+                    _uiState.update { it.copy(isMutatingRemote = false, remoteError = msg) }
+                    emitToast(msg)
+                }
+        }
+    }
+
+    fun deleteRemoteRepo(repo: GitHubRepo) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingRemote = true, remoteError = null) }
+            repository.deleteRemoteRepository(repo.owner.login, repo.name)
+                .onSuccess {
+                    _uiState.update { state ->
+                        val remaining = state.userRepos.filterNot { it.id == repo.id }
+                        state.copy(
+                            isMutatingRemote = false,
+                            userRepos = remaining,
+                            selectedExistingRepo = if (state.selectedExistingRepo?.id == repo.id) remaining.firstOrNull() else state.selectedExistingRepo,
+                            browsingRepo = if (state.browsingRepo?.id == repo.id) null else state.browsingRepo,
+                            browsingPath = if (state.browsingRepo?.id == repo.id) "" else state.browsingPath,
+                            remoteItems = if (state.browsingRepo?.id == repo.id) emptyList() else state.remoteItems,
+                            remotePreviewItem = null,
+                            remotePreviewContent = null
+                        )
+                    }
+                    emitToast("Repositori '${repo.fullName}' berjaya dipadam.")
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Gagal memadam repositori."
+                    _uiState.update { it.copy(isMutatingRemote = false, remoteError = msg) }
+                    emitToast(msg)
+                }
+        }
+    }
+
+    fun openRepoCommitHistory(repo: GitHubRepo, branch: String = repo.defaultBranch.ifBlank { "main" }) {
+        loadCommitHistory(repo, branch.ifBlank { "main" }, null)
+    }
+
+    fun openFileCommitHistory(repo: GitHubRepo, branch: String, filePath: String) {
+        loadCommitHistory(repo, branch.ifBlank { "main" }, filePath.trim('/'))
+    }
+
+    fun closeCommitHistory() {
+        _uiState.update {
+            it.copy(
+                commitHistoryRepo = null,
+                commitHistoryPath = null,
+                commitHistoryItems = emptyList(),
+                isLoadingCommitHistory = false,
+                commitHistoryError = null
+            )
+        }
+    }
+
+    fun refreshCommitHistory() {
+        val state = _uiState.value
+        val repo = state.commitHistoryRepo ?: return
+        loadCommitHistory(repo, state.commitHistoryBranch, state.commitHistoryPath)
+    }
+
+    private fun loadCommitHistory(repo: GitHubRepo, branch: String, path: String?) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    commitHistoryRepo = repo,
+                    commitHistoryBranch = branch,
+                    commitHistoryPath = path,
+                    commitHistoryItems = emptyList(),
+                    isLoadingCommitHistory = true,
+                    commitHistoryError = null
+                )
+            }
+            repository.fetchCommits(repo.owner.login, repo.name, branch, path)
+                .onSuccess { commits ->
+                    if (_uiState.value.commitHistoryRepo?.id == repo.id && _uiState.value.commitHistoryPath == path) {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingCommitHistory = false,
+                                commitHistoryItems = commits,
+                                commitHistoryError = null
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    if (_uiState.value.commitHistoryRepo?.id == repo.id) {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingCommitHistory = false,
+                                commitHistoryError = err.localizedMessage ?: "Gagal memuatkan sejarah commit."
+                            )
+                        }
+                    }
+                }
         }
     }
 

@@ -33,8 +33,10 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.files.StagedFile
+import com.example.data.remote.GitHubContentItem
 import com.example.data.remote.GitHubRepo
 import com.example.data.repository.PushStage
 import com.example.ui.FileZUiState
@@ -82,6 +85,7 @@ import com.example.utils.FormatUtils
 fun PushScreen(
     uiState: FileZUiState,
     onGoToAccount: () -> Unit,
+    onGoToFiles: () -> Unit,
     onPickFolder: () -> Unit,
     onPickStandaloneFiles: () -> Unit,
     onSetCreateNewMode: (Boolean) -> Unit,
@@ -103,6 +107,25 @@ fun PushScreen(
     onClearStagedFiles: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onCopyUrl: (String) -> Unit,
+    onSetPushSubTab: (Int) -> Unit,
+    onRepoSearchChange: (String) -> Unit,
+    onOpenRemoteRepo: (GitHubRepo) -> Unit,
+    onCloseRemoteRepo: () -> Unit,
+    onSelectRemoteBranch: (String) -> Unit,
+    onNavigateRemoteIntoDir: (GitHubContentItem) -> Unit,
+    onNavigateRemoteToPath: (String) -> Unit,
+    onNavigateRemoteUp: () -> Boolean,
+    onRefreshRemoteDir: () -> Unit,
+    onOpenRemoteFilePreview: (GitHubContentItem) -> Unit,
+    onCloseRemoteFilePreview: () -> Unit,
+    onUploadToRemoteLocation: (GitHubRepo, String, String) -> Unit,
+    onDeleteRemoteFile: (GitHubContentItem) -> Unit,
+    onDeleteRemoteFolder: (GitHubContentItem) -> Unit,
+    onDeleteRemoteRepo: (GitHubRepo) -> Unit,
+    onOpenRepoCommits: (GitHubRepo, String) -> Unit,
+    onOpenFileCommits: (GitHubRepo, String, String) -> Unit,
+    onCloseCommits: () -> Unit,
+    onRefreshCommits: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showRepoPicker by remember { mutableStateOf(false) }
@@ -114,25 +137,92 @@ fun PushScreen(
     }
     val sanitizedSlug = FormatUtils.sanitizeRepoName(uiState.newRepoName)
 
-    LazyColumn(
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = modifier.fillMaxSize()
-    ) {
-        // Header
-        item {
+    Column(modifier = modifier.fillMaxSize()) {
+        // Shared Header & Sub-tab Switcher (Upload / Push | Repo GitHub)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             Column {
                 Text(
-                    text = "Buat Repo & Push",
+                    text = if (uiState.pushSubTab == 0) "Upload & Push GitHub" else "Urus Repo GitHub",
                     style = MaterialTheme.typography.headlineMedium
                 )
                 Text(
-                    text = "Satu proses atomik untuk folder & semua jenis fail",
+                    text = if (uiState.pushSubTab == 0) {
+                        "Cipta repo baharu atau upload ke repo & folder sedia ada"
+                    } else {
+                        "Senarai repo, teroka fail/folder & padam terus dari APK"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                ModeSelectorButton(
+                    label = "Upload / Push",
+                    icon = Icons.Rounded.CloudUpload,
+                    selected = uiState.pushSubTab == 0,
+                    onClick = { onSetPushSubTab(0) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("push_subtab_upload")
+                )
+                ModeSelectorButton(
+                    label = if (uiState.userRepos.isNotEmpty()) {
+                        "Repo GitHub (${uiState.userRepos.size})"
+                    } else {
+                        "Repo GitHub"
+                    },
+                    icon = Icons.Rounded.AccountTree,
+                    selected = uiState.pushSubTab == 1,
+                    onClick = { onSetPushSubTab(1) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("push_subtab_repos")
+                )
+            }
         }
+
+        if (uiState.pushSubTab == 1) {
+            RepoExplorerSection(
+                uiState = uiState,
+                onGoToAccount = onGoToAccount,
+                onRepoSearchChange = onRepoSearchChange,
+                onRefreshRepos = onRefreshRepos,
+                onOpenRepo = onOpenRemoteRepo,
+                onCloseRepo = onCloseRemoteRepo,
+                onSelectBranch = onSelectRemoteBranch,
+                onNavigateIntoDir = onNavigateRemoteIntoDir,
+                onNavigateToPath = onNavigateRemoteToPath,
+                onNavigateUp = onNavigateRemoteUp,
+                onRefreshDir = onRefreshRemoteDir,
+                onOpenFilePreview = onOpenRemoteFilePreview,
+                onCloseFilePreview = onCloseRemoteFilePreview,
+                onUploadToLocation = onUploadToRemoteLocation,
+                onDeleteFile = onDeleteRemoteFile,
+                onDeleteFolder = onDeleteRemoteFolder,
+                onDeleteRepo = onDeleteRemoteRepo,
+                onOpenRepoCommits = onOpenRepoCommits,
+                onOpenFileCommits = onOpenFileCommits,
+                onCloseCommits = onCloseCommits,
+                onRefreshCommits = onRefreshCommits,
+                onCopyText = onCopyUrl,
+                onOpenUrl = onOpenUrl,
+                modifier = Modifier.weight(1f)
+            )
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.weight(1f)
+            ) {
 
         // Token / Account Status Strip
         item {
@@ -279,22 +369,38 @@ fun PushScreen(
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
+                            onClick = onGoToFiles,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("push_pick_from_storage_button")
+                        ) {
+                            Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Storan", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
                             onClick = onPickFolder,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Folder")
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(
                             onClick = onPickStandaloneFiles,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Tambah Fail")
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Fail", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Spacer(modifier = Modifier.height(10.dp))
@@ -480,6 +586,43 @@ fun PushScreen(
                                         Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.cd_refresh))
                                     }
                                 }
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val selected = uiState.selectedExistingRepo
+                                    if (selected != null) {
+                                        onOpenRemoteRepo(selected)
+                                    } else {
+                                        onSetPushSubTab(1)
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("browse_selected_repo_button")
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Teroka & Padam")
+                            }
+                            OutlinedButton(
+                                onClick = { onSetPushSubTab(1) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_all_repos_button")
+                            ) {
+                                Icon(Icons.Rounded.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Semua Repo (${uiState.userRepos.size})")
                             }
                         }
                     }
@@ -747,10 +890,21 @@ fun PushScreen(
                 ConsoleLogCard(logs = uiState.pushLogs)
             }
         }
+            }
+        }
     }
 
     // Repo Picker Modal Sheet
     if (showRepoPicker) {
+        var pickerQuery by remember { mutableStateOf("") }
+        val filteredPickerRepos = remember(uiState.userRepos, pickerQuery) {
+            val q = pickerQuery.trim()
+            if (q.isEmpty()) uiState.userRepos
+            else uiState.userRepos.filter {
+                it.name.contains(q, ignoreCase = true) ||
+                    it.fullName.contains(q, ignoreCase = true)
+            }
+        }
         ModalBottomSheet(
             onDismissRequest = { showRepoPicker = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -764,9 +918,32 @@ fun PushScreen(
             ) {
                 Text("Pilih Repositori GitHub", style = MaterialTheme.typography.titleLarge)
                 Spacer(modifier = Modifier.height(10.dp))
-                if (uiState.userRepos.isEmpty()) {
+                OutlinedTextField(
+                    value = pickerQuery,
+                    onValueChange = { pickerQuery = it },
+                    placeholder = { Text("Cari nama repositori...") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (pickerQuery.isNotEmpty()) {
+                            IconButton(onClick = { pickerQuery = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_clear))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("repo_picker_search_input")
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                if (filteredPickerRepos.isEmpty()) {
                     Text(
-                        text = "Tiada repositori ditemui. Tekan muat semula atau cipta repo baharu.",
+                        text = if (uiState.userRepos.isEmpty()) {
+                            "Tiada repositori ditemui. Tekan muat semula atau cipta repo baharu."
+                        } else {
+                            "Tiada repositori sepadan dengan '$pickerQuery'."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 24.dp)
@@ -776,7 +953,7 @@ fun PushScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.heightIn(max = 380.dp)
                     ) {
-                        items(uiState.userRepos, key = { it.id }) { repo ->
+                        items(filteredPickerRepos, key = { it.id }) { repo ->
                             Surface(
                                 onClick = {
                                     onSelectExistingRepo(repo)

@@ -287,7 +287,8 @@ fun FileZApp(
                                 },
                                 onSimulateCurrentFolder = viewModel::simulateCurrentBrowserFolder,
                                 onClosePreview = viewModel::closePreview,
-                                onStageAndPush = viewModel::stageAndGoToPush
+                                onStageAndPush = viewModel::stageAndGoToPush,
+                                onToggleDarkMode = viewModel::toggleDarkMode
                             )
 
                             AppTab.SIMULATOR -> SimulatorScreen(
@@ -304,6 +305,7 @@ fun FileZApp(
                             AppTab.PUSH -> PushScreen(
                                 uiState = uiState,
                                 onGoToAccount = { viewModel.selectTab(AppTab.ACCOUNT) },
+                                onGoToFiles = { viewModel.selectTab(AppTab.FILES) },
                                 onPickFolder = { openFolderLauncher.launch(null) },
                                 onPickStandaloneFiles = { openFilesLauncher.launch(arrayOf("*/*")) },
                                 onSetCreateNewMode = viewModel::setCreateNewRepoMode,
@@ -324,7 +326,26 @@ fun FileZApp(
                                 onRemoveStagedFile = viewModel::removeStagedFile,
                                 onClearStagedFiles = viewModel::clearStagedFiles,
                                 onOpenUrl = openExternalUrl,
-                                onCopyUrl = copyToClipboard
+                                onCopyUrl = copyToClipboard,
+                                onSetPushSubTab = viewModel::setPushSubTab,
+                                onRepoSearchChange = viewModel::updateRepoSearchQuery,
+                                onOpenRemoteRepo = viewModel::openRemoteRepo,
+                                onCloseRemoteRepo = viewModel::closeRemoteRepo,
+                                onSelectRemoteBranch = viewModel::selectRemoteBranch,
+                                onNavigateRemoteIntoDir = viewModel::navigateRemoteIntoDir,
+                                onNavigateRemoteToPath = viewModel::navigateRemoteToPath,
+                                onNavigateRemoteUp = viewModel::navigateRemoteUp,
+                                onRefreshRemoteDir = viewModel::refreshRemoteDirectory,
+                                onOpenRemoteFilePreview = viewModel::openRemoteFilePreview,
+                                onCloseRemoteFilePreview = viewModel::closeRemoteFilePreview,
+                                onUploadToRemoteLocation = viewModel::prepareUploadToCurrentRemoteLocation,
+                                onDeleteRemoteFile = viewModel::deleteRemoteFileItem,
+                                onDeleteRemoteFolder = viewModel::deleteRemoteFolderItem,
+                                onDeleteRemoteRepo = viewModel::deleteRemoteRepo,
+                                onOpenRepoCommits = viewModel::openRepoCommitHistory,
+                                onOpenFileCommits = viewModel::openFileCommitHistory,
+                                onCloseCommits = viewModel::closeCommitHistory,
+                                onRefreshCommits = viewModel::refreshCommitHistory
                             )
 
                             AppTab.HISTORY -> HistoryScreen(

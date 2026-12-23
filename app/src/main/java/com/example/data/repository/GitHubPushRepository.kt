@@ -11,8 +11,12 @@ import com.example.data.remote.CreateCommitRequest
 import com.example.data.remote.CreateRefRequest
 import com.example.data.remote.CreateRepoRequest
 import com.example.data.remote.CreateTreeRequest
+import com.example.data.remote.DeleteContentRequest
 import com.example.data.remote.GitHubApiService
+import com.example.data.remote.GitHubBranchInfo
 import com.example.data.remote.GitHubClient
+import com.example.data.remote.GitHubCommitListItem
+import com.example.data.remote.GitHubContentItem
 import com.example.data.remote.GitHubRepo
 import com.example.data.remote.GitHubUser
 import com.example.data.remote.GitTreeEntry
@@ -33,6 +37,9 @@ data class AuthenticatedAccount(
         get() = scopes.isEmpty() || scopes.any {
             it.equals("repo", ignoreCase = true) || it.equals("public_repo", ignoreCase = true)
         }
+
+    val hasDeleteRepoScope: Boolean
+        get() = scopes.isEmpty() || scopes.any { it.equals("delete_repo", ignoreCase = true) }
 }
 
 enum class PushLogLevel {
@@ -115,11 +122,17 @@ class GitHubPushRepository(
 
     suspend fun fetchRepos(): Result<List<GitHubRepo>> {
         return runCatching {
-            val response = api.listUserRepos()
-            if (!response.isSuccessful) {
-                error(GitHubClient.parseErrorMessage(response))
+            val all = mutableListOf<GitHubRepo>()
+            for (page in 1..3) {
+                val response = api.listUserRepos(perPage = 100, page = page)
+                if (!response.isSuccessful) {
+                    error(GitHubClient.parseErrorMessage(response))
+                }
+                val batch = response.body().orEmpty()
+                all += batch
+                if (batch.size < 100) break
             }
-            response.body().orEmpty()
+            all.distinctBy { it.id }
         }
     }
 
@@ -588,6 +601,239 @@ class GitHubPushRepository(
             .joinToString("/") { segment ->
                 URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
             }
+    }
+
+    // ---- Existing Repo Explorer & Delete Operations ----
+
+    suspend fun fetchRepoBranches(owner: String, repo: String): Result<List<String>> {
+        return runCatching {
+            val response = api.listBranches(owner, repo)
+            if (!response.isSuccessful) {
+                error(GitHubClient.parseErrorMessage(response))
+            }
+            response.body().orEmpty().map(GitHubBranchInfo::name)
+        }
+    }
+
+    suspend fun fetchRepoContents(
+        owner: String,
+        repo: String,
+        path: String,
+        branch: String
+    ): Result<List<GitHubContentItem>> {
+        return runCatching {
+            val cleanPath = path.trim('/')
+            val response = if (cleanPath.isEmpty()) {
+                api.listRootContents(owner, repo, branch)
+            } else {
+                api.listContentsAtPath(owner, repo, encodeGitHubPath(cleanPath), branch)
+            }
+            if (response.code() == 404) {
+                // Empty repo or empty path returns 404 on Contents API
+                val errRaw = runCatching { response.errorBody()?.string() }.getOrNull().orEmpty()
+                if (errRaw.contains("empty", ignoreCase = true)) {
+                    return@runCatching emptyList()
+                }
+                error(GitHubClient.parseErrorMessage(response))
+            }
+            if (!response.isSuccessful) {
+                error(GitHubClient.parseErrorMessage(response))
+            }
+            response.body().orEmpty().sortedWith(
+                compareByDescending<GitHubContentItem> { it.type == "dir" }
+                    .thenBy { it.name.lowercase() }
+            )
+        }
+    }
+
+    suspend fun fetchRemoteFileTextPreview(
+        owner: String,
+        repo: String,
+        path: String,
+        branch: String
+    ): Result<String> {
+        return runCatching {
+            val response = api.getFileContent(owner, repo, encodeGitHubPath(path.trim('/')), branch)
+            if (!response.isSuccessful) {
+                error(GitHubClient.parseErrorMessage(response))
+            }
+            val item = response.body() ?: error("Fail kosong atau tidak ditemui.")
+            if (item.size > 512 * 1024L) {
+                error("Fail terlalu besar untuk pratonton (${FormatUtils.formatBytes(item.size)}).")
+            }
+            val encoded = item.content?.replace("\n", "")?.replace("\r", "")
+                ?: error("Kandungan fail tidak tersedia untuk pratonton teks.")
+            val bytes = Base64.decode(encoded, Base64.DEFAULT)
+            if (bytes.any { it == 0.toByte() }) {
+                error("Fail binari / media (${FormatUtils.formatBytes(bytes.size.toLong())}). Pratonton teks tidak disokong.")
+            }
+            String(bytes, Charsets.UTF_8)
+        }
+    }
+
+    suspend fun deleteRemoteFile(
+        owner: String,
+        repo: String,
+        item: GitHubContentItem,
+        branch: String,
+        commitMessage: String = "Delete ${item.path} via File Z Manager"
+    ): Result<Unit> {
+        return runCatching {
+            val response = api.deleteFileContent(
+                owner = owner,
+                repo = repo,
+                path = encodeGitHubPath(item.path.trim('/')),
+                body = DeleteContentRequest(
+                    message = commitMessage,
+                    sha = item.sha,
+                    branch = branch
+                )
+            )
+            if (!response.isSuccessful) {
+                error(GitHubClient.parseErrorMessage(response))
+            }
+        }
+    }
+
+    suspend fun deleteRemoteFolderAtomic(
+        owner: String,
+        repo: String,
+        folderPath: String,
+        branch: String,
+        commitMessage: String = "Delete folder $folderPath via File Z Manager"
+    ): Result<Int> {
+        return runCatching {
+            val cleanPrefix = folderPath.trim('/')
+            if (cleanPrefix.isEmpty()) error("Laluan folder tidak sah.")
+
+            val refResp = api.getBranchRef(owner, repo, encodeBranchPath(branch))
+            if (!refResp.isSuccessful) error(GitHubClient.parseErrorMessage(refResp))
+            val baseCommitSha = refResp.body()?.refObject?.sha ?: error("SHA branch tidak dijumpai.")
+
+            val commitResp = api.getCommit(owner, repo, baseCommitSha)
+            if (!commitResp.isSuccessful) error(GitHubClient.parseErrorMessage(commitResp))
+            val baseTreeSha = commitResp.body()?.tree?.sha ?: error("Tree SHA tidak dijumpai.")
+
+            val treeResp = api.getTreeRecursive(owner, repo, baseTreeSha, recursive = 1)
+            if (!treeResp.isSuccessful) error(GitHubClient.parseErrorMessage(treeResp))
+            val fullTree = treeResp.body() ?: error("Struktur tree kosong.")
+            if (fullTree.truncated) {
+                error("Repositori terlalu besar untuk pemadaman folder automatik. Padam fail secara individu.")
+            }
+
+            val targetBlobs = fullTree.tree.filter {
+                it.type == "blob" && (it.path == cleanPrefix || it.path.startsWith("$cleanPrefix/"))
+            }
+            val removedCount = targetBlobs.size
+            if (removedCount == 0) {
+                error("Tiada fail ditemui dalam folder '$cleanPrefix'.")
+            }
+
+            val remainingEntries = fullTree.tree
+                .filter { entry ->
+                    entry.type != "tree" &&
+                        entry.path != cleanPrefix &&
+                        !entry.path.startsWith("$cleanPrefix/")
+                }
+                .map { entry ->
+                    GitTreeEntry(
+                        path = entry.path,
+                        mode = entry.mode,
+                        type = entry.type,
+                        sha = entry.sha
+                    )
+                }
+
+            if (remainingEntries.isEmpty()) {
+                for (blob in targetBlobs) {
+                    coroutineContext.ensureActive()
+                    val delResp = api.deleteFileContent(
+                        owner = owner,
+                        repo = repo,
+                        path = encodeGitHubPath(blob.path),
+                        body = DeleteContentRequest(
+                            message = commitMessage,
+                            sha = blob.sha,
+                            branch = branch
+                        )
+                    )
+                    if (!delResp.isSuccessful) {
+                        error(GitHubClient.parseErrorMessage(delResp))
+                    }
+                }
+                return@runCatching removedCount
+            }
+
+            val newTreeResp = api.createTree(
+                owner = owner,
+                repo = repo,
+                body = CreateTreeRequest(
+                    baseTree = null,
+                    tree = remainingEntries
+                )
+            )
+            if (!newTreeResp.isSuccessful) error(GitHubClient.parseErrorMessage(newTreeResp))
+            val newTreeSha = newTreeResp.body()?.sha ?: error("Gagal membina tree baharu.")
+
+            val newCommitResp = api.createCommit(
+                owner = owner,
+                repo = repo,
+                body = CreateCommitRequest(
+                    message = commitMessage,
+                    tree = newTreeSha,
+                    parents = listOf(baseCommitSha)
+                )
+            )
+            if (!newCommitResp.isSuccessful) error(GitHubClient.parseErrorMessage(newCommitResp))
+            val newCommitSha = newCommitResp.body()?.sha ?: error("Gagal mencipta commit pemadaman.")
+
+            val updateRef = api.updateBranchRef(
+                owner = owner,
+                repo = repo,
+                branch = encodeBranchPath(branch),
+                body = UpdateRefRequest(sha = newCommitSha, force = false)
+            )
+            if (!updateRef.isSuccessful) error(GitHubClient.parseErrorMessage(updateRef))
+
+            removedCount
+        }
+    }
+
+    suspend fun fetchCommits(
+        owner: String,
+        repo: String,
+        branch: String,
+        path: String? = null
+    ): Result<List<GitHubCommitListItem>> {
+        return runCatching {
+            val cleanPath = path?.trim('/')?.ifBlank { null }
+            val response = api.listCommits(
+                owner = owner,
+                repo = repo,
+                sha = branch.ifBlank { "main" },
+                path = cleanPath
+            )
+            if (response.code() == 409) {
+                // Empty repository has no commits
+                return@runCatching emptyList()
+            }
+            if (!response.isSuccessful) {
+                error(GitHubClient.parseErrorMessage(response))
+            }
+            response.body().orEmpty()
+        }
+    }
+
+    suspend fun deleteRemoteRepository(owner: String, repo: String): Result<Unit> {
+        return runCatching {
+            val response = api.deleteRepo(owner, repo)
+            if (!response.isSuccessful) {
+                if (response.code() == 403) {
+                    error("Akses ditolak (HTTP 403). Pastikan token ghp_ anda mempunyai skop 'delete_repo'.")
+                }
+                error(GitHubClient.parseErrorMessage(response))
+            }
+        }
     }
 
     companion object {
