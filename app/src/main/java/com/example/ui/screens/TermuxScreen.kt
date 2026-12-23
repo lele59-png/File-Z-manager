@@ -134,7 +134,7 @@ fun TermuxScreen(
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = "[${termuxState.sessionIndex}] bash",
+                    text = "[${termuxState.sessionIndex}] ${termuxState.activeDistro} (proot)",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = JetBrainsMonoFamily,
                         fontWeight = FontWeight.Bold,
@@ -432,12 +432,15 @@ private fun TerminalPane(
                 .background(TermuxHeaderBg)
         ) {
             val quickCmds = listOf(
+                "proot-distro list",
+                "proot-distro install archlinux",
+                "arch",
+                "debian",
+                "ubuntu",
                 "ls -la",
                 "python3 ${termuxState.activeFileName}",
-                "node app.js",
                 "pkg list-installed",
                 "llama-server",
-                "git status",
                 "help"
             )
             items(quickCmds) { cmd ->

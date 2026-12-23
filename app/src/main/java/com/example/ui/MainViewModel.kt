@@ -8,10 +8,12 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiMessageRole
 import com.example.data.ai.AiZeroMessage
 import com.example.data.ai.CommitStyle
+import com.example.data.ai.InApkLlamaState
 import com.example.data.ai.LlamaCppEngine
 import com.example.data.ai.LlamaCppModel
 import com.example.data.ai.LlamaServerStatus
 import com.example.data.ai.LocalGgufFile
+import com.example.data.ai.LocalLlamaServer
 import com.example.data.files.BreadcrumbItem
 import com.example.data.files.DeviceStorageAnalysis
 import com.example.data.files.FilePreviewResult
@@ -240,13 +242,14 @@ data class FileZUiState(
     val wifiDirectSim: WifiDirectSimState = WifiDirectSimState(),
 
     // Ai zer0 (llama.cpp Copilot Replacement + Concise Commit Generator)
-    val selectedLlamaModelId: String = "qwen25-coder-1.5b",
+    val selectedLlamaModelId: String = "qwen25-coder-0.5b",
     val localGgufFiles: List<LocalGgufFile> = emptyList(),
     val isScanningGguf: Boolean = false,
     val downloadingGgufModelId: String? = null,
     val downloadingGgufProgress: Float = 0f,
     val llamaEndpointInput: String = LlamaServerStatus.DEFAULT_LLAMA_ENDPOINT,
     val llamaServerStatus: LlamaServerStatus = LlamaServerStatus(),
+    val inApkLlamaState: InApkLlamaState = InApkLlamaState(),
     val isCheckingLlamaHealth: Boolean = false,
     val aiCommitStyle: CommitStyle = CommitStyle.CONVENTIONAL,
     val aiCommitContextNote: String = "",
@@ -257,8 +260,8 @@ data class FileZUiState(
         AiZeroMessage(
             id = "ai_welcome",
             role = AiMessageRole.SYSTEM,
-            content = "Ai zer0 sedia sebagai penganti Copilot berasaskan llama.cpp tempatan. Pilih model GGUF di tab Model, sambungkan llama-server di Termux, atau jana mesej commit ringkas terus dari fail staged anda.",
-            modelTag = "llama.cpp"
+            content = "Ai zer0 berjalan terus dengan pelayan llama.cpp terbina di dalam APK (127.0.0.1:8080) tanpa perlu sambung ke Termux luar. Muat turun atau muatkan fail .gguf di tab Model untuk Copilot & penjana commit.",
+            modelTag = "llama.cpp APK"
         )
     ),
     val isAiThinking: Boolean = false,
@@ -308,6 +311,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val uiState: StateFlow<FileZUiState> = _uiState.asStateFlow()
 
+    val localLlamaServer: LocalLlamaServer = LocalLlamaServer { st ->
+        _uiState.update { cur ->
+            val updatedStatus = if (!st.isServerRunning) {
+                LlamaServerStatus(
+                    endpoint = st.endpointUrl,
+                    isOnline = false,
+                    isInApkServer = true,
+                    isModelLoaded = false,
+                    loadedModelId = "",
+                    latencyMs = 0L,
+                    statusDetail = st.lastAutoSleepMessage
+                        ?: "Mod standby jimat RAM (berjalan automatik bila diperlukan)"
+                )
+            } else {
+                cur.llamaServerStatus
+            }
+            cur.copy(
+                inApkLlamaState = st,
+                llamaServerStatus = updatedStatus,
+                llamaEndpointInput = if (st.isServerRunning) st.endpointUrl else cur.llamaEndpointInput
+            )
+        }
+    }
+
     val savedFolders: StateFlow<List<SavedFolderEntity>> = dao.observeSavedFolders()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -340,9 +367,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTab(tab: AppTab) {
+        val prevTab = _uiState.value.activeTab
         _uiState.update { it.copy(activeTab = tab) }
         if (tab == AppTab.PUSH && _uiState.value.account != null && _uiState.value.userRepos.isEmpty()) {
             refreshRepos()
+        }
+        val st = localLlamaServer.currentState
+        if (st.isServerRunning && st.isIdleAutoSleepEnabled) {
+            if (prevTab == AppTab.AI_ZERO && tab != AppTab.AI_ZERO &&
+                !_uiState.value.isAiThinking && !_uiState.value.isGeneratingCommit
+            ) {
+                localLlamaServer.scheduleIdleSleep(15_000L)
+            } else if (tab == AppTab.AI_ZERO) {
+                localLlamaServer.scheduleIdleSleep(st.idleTimeoutSeconds * 1000L)
+            }
         }
     }
 
@@ -2789,6 +2827,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun initAiZeroAndTermux() {
         viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                localLlamaServer.initializeCapabilityInfo()
+            }
+
             termuxEngine.ensureStarterWorkspace()
             val home = termuxEngine.getHomeDir()
             val files = termuxEngine.listWorkspaceFiles(home)
@@ -2801,11 +2843,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val initialRun = CodeSimulatorEngine.simulateSingleCode(lang, starter?.name ?: "main.py", code)
 
+            val ggufFiles = llamaCppEngine.scanLocalGgufFiles()
+            val selectedId = _uiState.value.selectedLlamaModelId
+            val preferred = ggufFiles.firstOrNull { it.matchedModelId == selectedId } ?: ggufFiles.firstOrNull()
+            if (preferred != null) {
+                localLlamaServer.setPreferredModelPath(preferred.path)
+            }
+
             _uiState.update { state ->
                 state.copy(
+                    localGgufFiles = ggufFiles,
+                    inApkLlamaState = localLlamaServer.currentState,
+                    llamaServerStatus = LlamaServerStatus(
+                        endpoint = localLlamaServer.currentState.endpointUrl,
+                        isOnline = false,
+                        isInApkServer = true,
+                        isModelLoaded = false,
+                        statusDetail = "Mod standby jimat RAM · Hidup automatik apabila Ai zer0 digunakan"
+                    ),
                     termuxState = state.termuxState.copy(
                         currentDirPath = home.absolutePath,
-                        promptPathLabel = termuxEngine.formatPromptPath(home),
+                        promptPathLabel = termuxEngine.formatPromptPath(home, "ubuntu"),
+                        activeDistro = "ubuntu",
+                        installedDistros = setOf("ubuntu"),
                         lines = termuxEngine.initialBannerLines(),
                         workspaceFiles = files,
                         activeFileName = starter?.name ?: "main.py",
@@ -2816,7 +2876,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
-            scanLocalGgufFiles()
         }
     }
 
@@ -2826,24 +2885,168 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ?: llamaCppEngine.catalogModels.first()
     }
 
-    fun buildTermuxLlamaServerCommand(): String {
-        val model = activeLlamaModel()
+    fun selectLlamaModel(model: LlamaCppModel) {
+        _uiState.update { it.copy(selectedLlamaModelId = model.id) }
         val localMatch = _uiState.value.localGgufFiles.firstOrNull {
             it.matchedModelId == model.id || it.name.equals(model.ggufFileName, ignoreCase = true)
         }
-        return llamaCppEngine.buildTermuxServerCommand(model, localMatch?.path)
-    }
-
-    fun selectLlamaModel(model: LlamaCppModel) {
-        _uiState.update { it.copy(selectedLlamaModelId = model.id) }
-        emitToast("Model Ai zer0: ${model.displayName}")
+        if (localMatch != null) {
+            localLlamaServer.setPreferredModelPath(localMatch.path)
+            if (localMatch.path != _uiState.value.inApkLlamaState.loadedModelPath) {
+                loadLocalGgufIntoInApkServer(localMatch.path)
+                return
+            }
+        }
+        emitToast("Model Ai zer0 dipilih: ${model.displayName}")
     }
 
     fun scanLocalGgufFiles() {
         viewModelScope.launch {
             _uiState.update { it.copy(isScanningGguf = true) }
             val files = llamaCppEngine.scanLocalGgufFiles()
+            val selectedId = _uiState.value.selectedLlamaModelId
+            val preferred = files.firstOrNull { it.matchedModelId == selectedId } ?: files.firstOrNull()
+            if (preferred != null) {
+                localLlamaServer.setPreferredModelPath(preferred.path)
+            }
             _uiState.update { it.copy(isScanningGguf = false, localGgufFiles = files) }
+        }
+    }
+
+    fun setIdleAutoSleep(enabled: Boolean, timeoutSeconds: Int) {
+        localLlamaServer.configureIdleAutoSleep(enabled, timeoutSeconds)
+        _uiState.update { it.copy(inApkLlamaState = localLlamaServer.currentState) }
+        val msg = if (enabled) {
+            "Mod Jimat RAM aktif: pelayan tidur selepas ${timeoutSeconds}s terbiar."
+        } else {
+            "Mod Jimat RAM dimatikan: pelayan kekal aktif."
+        }
+        emitToast(msg)
+    }
+
+    fun toggleInApkLlamaServer() {
+        viewModelScope.launch {
+            if (localLlamaServer.currentState.isServerRunning) {
+                localLlamaServer.sleepForRamSavings("Dimatikan secara manual untuk menjimatkan RAM.")
+                refreshLlamaHealthSilent()
+                emitToast("Pelayan dimatikan & memori model dilepaskan (Jimat RAM).")
+            } else {
+                val res = ensureInApkServerReadyForUse(requireIfNoGguf = true)
+                res.onSuccess { st ->
+                    emitToast("Pelayan llama.cpp dalam APK berjalan di ${st.endpointUrl}")
+                }.onFailure { err ->
+                    emitToast(err.localizedMessage ?: "Gagal memulakan pelayan APK.")
+                }
+            }
+        }
+    }
+
+    private fun resolvePreferredGgufPath(): String? {
+        val state = _uiState.value
+        val activeModel = activeLlamaModel()
+        val matched = state.localGgufFiles.firstOrNull {
+            it.matchedModelId == activeModel.id || it.name.equals(activeModel.ggufFileName, ignoreCase = true)
+        }
+        return matched?.path
+            ?: localLlamaServer.currentState.preferredModelPath.takeIf { it.isNotBlank() && File(it).exists() }
+            ?: state.localGgufFiles.firstOrNull()?.path
+    }
+
+    private suspend fun ensureInApkServerReadyForUse(
+        preferredGgufPath: String? = null,
+        requireIfNoGguf: Boolean = false
+    ): Result<com.example.data.ai.InApkLlamaState> {
+        val targetPath = preferredGgufPath ?: resolvePreferredGgufPath()
+        if (targetPath == null && !requireIfNoGguf && !localLlamaServer.currentState.isServerRunning) {
+            return Result.success(localLlamaServer.currentState)
+        }
+        val res = localLlamaServer.ensureRunningAndLoaded(
+            preferredGgufPath = targetPath,
+            preferredPort = 8080
+        )
+        refreshLlamaHealthSilent()
+        return res
+    }
+
+    fun loadLocalGgufIntoInApkServer(ggufPath: String) {
+        if (_uiState.value.inApkLlamaState.isLoadingModel) return
+        viewModelScope.launch {
+            loadLocalGgufInternal(ggufPath, showToast = true)
+        }
+    }
+
+    private suspend fun loadLocalGgufInternal(ggufPath: String, showToast: Boolean) {
+        if (!localLlamaServer.currentState.isServerRunning) {
+            withContext(Dispatchers.IO) { localLlamaServer.startHttpServer(8080) }.onSuccess { st ->
+                _uiState.update { it.copy(inApkLlamaState = st, llamaEndpointInput = st.endpointUrl) }
+            }
+        }
+        val cfg = _uiState.value.inApkLlamaState
+        _uiState.update { it.copy(inApkLlamaState = localLlamaServer.currentState.copy(isLoadingModel = true, lastError = null)) }
+
+        val result = localLlamaServer.loadModelFile(
+            ggufFile = File(ggufPath),
+            contextSize = cfg.contextSize,
+            threads = cfg.threads
+        )
+        result.onSuccess { st ->
+            val matchedCatalog = llamaCppEngine.catalogModels.firstOrNull {
+                it.ggufFileName.equals(st.loadedModelName, ignoreCase = true)
+            }
+            _uiState.update { cur ->
+                cur.copy(
+                    inApkLlamaState = st,
+                    selectedLlamaModelId = matchedCatalog?.id ?: cur.selectedLlamaModelId
+                )
+            }
+            refreshLlamaHealthSilent()
+            if (showToast) {
+                emitToast("Model '${st.loadedModelName}' dimuatkan terus dalam APK!")
+            }
+        }.onFailure { err ->
+            _uiState.update { it.copy(inApkLlamaState = localLlamaServer.currentState) }
+            refreshLlamaHealthSilent()
+            if (showToast) {
+                emitToast(err.localizedMessage ?: "Gagal memuatkan model GGUF ke dalam APK.")
+            }
+        }
+    }
+
+    fun unloadInApkLlamaModel() {
+        viewModelScope.launch {
+            localLlamaServer.unloadModel()
+            _uiState.update { it.copy(inApkLlamaState = localLlamaServer.currentState) }
+            refreshLlamaHealthSilent()
+            emitToast("Model dilepaskan daripada memori APK.")
+        }
+    }
+
+    fun updateInApkLlamaConfig(contextSize: Int, threads: Int) {
+        val current = _uiState.value.inApkLlamaState
+        val cleanCtx = contextSize.coerceIn(512, 8192)
+        val cleanThreads = threads.coerceIn(1, 8)
+        _uiState.update {
+            it.copy(
+                inApkLlamaState = it.inApkLlamaState.copy(
+                    contextSize = cleanCtx,
+                    threads = cleanThreads
+                )
+            )
+        }
+        if (current.loadedModelPath.isNotBlank()) {
+            loadLocalGgufIntoInApkServer(current.loadedModelPath)
+        } else {
+            emitToast("Tetapan ditetapkan: $cleanThreads thread · $cleanCtx konteks.")
+        }
+    }
+
+    private suspend fun refreshLlamaHealthSilent() {
+        val status = llamaCppEngine.checkServerHealth(_uiState.value.llamaEndpointInput)
+        _uiState.update {
+            it.copy(
+                llamaServerStatus = status,
+                inApkLlamaState = localLlamaServer.currentState
+            )
         }
     }
 
@@ -2859,15 +3062,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
                 _uiState.update { it.copy(downloadingGgufProgress = frac) }
             }.onSuccess { file ->
+                val files = llamaCppEngine.scanLocalGgufFiles()
                 _uiState.update {
                     it.copy(
                         downloadingGgufModelId = null,
                         downloadingGgufProgress = 0f,
-                        selectedLlamaModelId = model.id
+                        selectedLlamaModelId = model.id,
+                        localGgufFiles = files
                     )
                 }
-                emitToast("GGUF dimuat turun: ${file.name}")
-                scanLocalGgufFiles()
+                emitToast("GGUF dimuat turun: ${file.name}. Memuatkan ke pelayan APK...")
+                loadLocalGgufInternal(file.absolutePath, showToast = true)
             }.onFailure { err ->
                 _uiState.update { it.copy(downloadingGgufModelId = null, downloadingGgufProgress = 0f) }
                 emitToast(err.localizedMessage ?: "Gagal memuat turun model GGUF.")
@@ -2877,8 +3082,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteLocalGguf(file: LocalGgufFile) {
         viewModelScope.launch {
+            if (_uiState.value.inApkLlamaState.loadedModelPath == file.path) {
+                localLlamaServer.unloadModel()
+            }
             val ok = llamaCppEngine.deleteLocalGguf(file.path)
             if (ok) {
+                _uiState.update { it.copy(inApkLlamaState = localLlamaServer.currentState) }
+                refreshLlamaHealthSilent()
                 emitToast("Fail GGUF '${file.name}' dipadam.")
                 scanLocalGgufFiles()
             } else {
@@ -2898,10 +3108,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     isCheckingLlamaHealth = false,
-                    llamaServerStatus = status
+                    llamaServerStatus = status,
+                    inApkLlamaState = localLlamaServer.currentState
                 )
             }
-            emitToast(if (status.isOnline) "llama-server aktif: ${status.loadedModelId}" else "llama-server tidak aktif pada ${status.endpoint}")
+            val toast = when {
+                status.isOnline && status.isModelLoaded -> "Pelayan APK aktif: ${status.loadedModelId}"
+                status.isOnline -> "Pelayan APK berjalan di ${status.endpoint} (belum ada .gguf dimuat)"
+                else -> "Pelayan tidak aktif pada ${status.endpoint}"
+            }
+            emitToast(toast)
         }
     }
 
@@ -2916,9 +3132,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun generateConciseCommitWithAiZero(applyDirectlyToPush: Boolean = false) {
         if (_uiState.value.isGeneratingCommit) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isGeneratingCommit = true) }
+            ensureInApkServerReadyForUse(requireIfNoGguf = false)
             val state = _uiState.value
             val model = activeLlamaModel()
-            _uiState.update { it.copy(isGeneratingCommit = true) }
             val repoName = if (state.createNewRepo) {
                 state.newRepoName
             } else {
@@ -2935,10 +3152,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { s ->
                 s.copy(
                     isGeneratingCommit = false,
+                    inApkLlamaState = localLlamaServer.currentState,
                     lastGeneratedCommit = result.message,
                     lastGeneratedCommitSource = "${result.modelLabel} · ${result.latencyMs}ms",
                     commitMessage = if (applyDirectlyToPush) result.message else s.commitMessage
                 )
+            }
+            if (state.activeTab != AppTab.AI_ZERO && localLlamaServer.currentState.isIdleAutoSleepEnabled) {
+                localLlamaServer.scheduleIdleSleep(15_000L)
             }
             if (applyDirectlyToPush) {
                 emitToast("Mesej commit ringkas dijana: ${result.message}")
@@ -2977,6 +3198,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
+            ensureInApkServerReadyForUse(requireIfNoGguf = true)
             val state = _uiState.value
             val response = llamaCppEngine.chatWithCopilot(
                 baseUrl = state.llamaEndpointInput,
@@ -2990,17 +3212,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val maybeCommit = if (cleanPrompt.contains("commit", ignoreCase = true)) {
                     reply.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.trim('"', '`')?.take(68)
                 } else null
+                val loadedLabel = localLlamaServer.currentState.loadedModelName.ifBlank { model.displayName }
                 val aiMsg = AiZeroMessage(
                     id = "a_${System.currentTimeMillis()}",
                     role = AiMessageRole.ASSISTANT,
                     content = reply,
-                    modelTag = model.displayName,
+                    modelTag = loadedLabel,
                     suggestedCommit = maybeCommit,
                     latencyMs = elapsed
                 )
                 _uiState.update { s ->
                     s.copy(
                         isAiThinking = false,
+                        inApkLlamaState = localLlamaServer.currentState,
                         aiZeroMessages = s.aiZeroMessages + aiMsg
                     )
                 }
@@ -3012,12 +3236,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     userNote = cleanPrompt,
                     style = state.aiCommitStyle
                 )
+                val inApk = localLlamaServer.currentState
                 val guidance = buildString {
-                    appendLine("Pelayan tempatan llama-server (${state.llamaEndpointInput}) belum berjalan (${err.localizedMessage ?: "offline"}). ")
-                    appendLine()
-                    appendLine("Untuk respons penuh ${model.displayName} (${model.quantization}):")
-                    appendLine("1. Buka tab Pelayan atau Termux")
-                    appendLine("2. Jalankan: ${buildTermuxLlamaServerCommand()}")
+                    when {
+                        !inApk.isServerRunning -> {
+                            appendLine("Pelayan llama.cpp dalam APK (${state.llamaEndpointInput}) belum dimulakan.")
+                            appendLine("Buka tab 'Pelayan' dan tekan 'Mulakan Pelayan APK'.")
+                        }
+                        inApk.loadedModelPath.isBlank() -> {
+                            appendLine("Pelayan llama.cpp dalam APK sedang berjalan di ${inApk.endpointUrl}, tetapi tiada fail .gguf dimuatkan lagi.")
+                            appendLine("Buka tab 'Model' untuk muat turun atau muatkan fail .gguf terus ke dalam memori APK.")
+                        }
+                        else -> {
+                            appendLine("Ralat inferens pada pelayan APK (${err.localizedMessage ?: "ralat"}).")
+                        }
+                    }
                     appendLine()
                     append("Cadangan mesej commit ringkas dari analisis fail staged: $commitSuggestion")
                 }
@@ -3025,12 +3258,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     id = "s_${System.currentTimeMillis()}",
                     role = AiMessageRole.SYSTEM,
                     content = guidance,
-                    modelTag = "llama.cpp offline",
+                    modelTag = "llama.cpp APK",
                     suggestedCommit = commitSuggestion
                 )
                 _uiState.update { s ->
                     s.copy(
                         isAiThinking = false,
+                        inApkLlamaState = inApk,
                         aiZeroMessages = s.aiZeroMessages + sysMsg
                     )
                 }
@@ -3039,14 +3273,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearAiZeroChat() {
+        val loaded = _uiState.value.inApkLlamaState.loadedModelName
+        val label = loaded.ifBlank { activeLlamaModel().displayName }
         _uiState.update { s ->
             s.copy(
                 aiZeroMessages = listOf(
                     AiZeroMessage(
                         id = "ai_welcome_${System.currentTimeMillis()}",
                         role = AiMessageRole.SYSTEM,
-                        content = "Sembang dikosongkan. Model aktif: ${activeLlamaModel().displayName}.",
-                        modelTag = "llama.cpp"
+                        content = "Sembang dikosongkan. Pelayan APK aktif di ${s.llamaEndpointInput} · Model: $label.",
+                        modelTag = "llama.cpp APK"
                     )
                 )
             )
@@ -3148,10 +3384,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch {
+            if (trimmed.equals("llama-server start", ignoreCase = true) || trimmed.equals("llama-server --start", ignoreCase = true)) {
+                ensureInApkServerReadyForUse(requireIfNoGguf = true)
+            } else if (trimmed.equals("llama-server stop", ignoreCase = true) || trimmed.equals("llama-server sleep", ignoreCase = true)) {
+                localLlamaServer.sleepForRamSavings("Dimatikan dari Termux untuk jimat RAM.")
+            }
+            val latestEndpoint = _uiState.value.llamaEndpointInput
             val outcome = termuxEngine.executeCommand(
                 rawCommand = trimmed,
                 currentState = _uiState.value.termuxState,
-                llamaEndpoint = currentState.llamaEndpointInput,
+                llamaEndpoint = latestEndpoint,
                 stagedFiles = currentState.stagedFiles
             )
             val targetDir = outcome.newDir ?: File(_uiState.value.termuxState.currentDirPath.ifBlank { termuxEngine.getHomeDir().absolutePath })
@@ -3161,14 +3403,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 Triple(f, lang, code)
             }
 
-            _uiState.update { s ->
+             _uiState.update { s ->
                 val cur = s.termuxState
                 val baseLines = if (outcome.clearPrevious) emptyList() else cur.lines
                 val updatedLines = (baseLines + outcome.appendedLines).takeLast(300)
+                val newDistro = outcome.activeDistro ?: cur.activeDistro
+                val newInstalledDistros = outcome.installedDistros ?: cur.installedDistros
                 s.copy(
                     termuxState = cur.copy(
                         currentDirPath = targetDir.absolutePath,
-                        promptPathLabel = termuxEngine.formatPromptPath(targetDir),
+                        promptPathLabel = termuxEngine.formatPromptPath(targetDir, newDistro),
+                        activeDistro = newDistro,
+                        installedDistros = newInstalledDistros,
                         lines = updatedLines,
                         installedPackages = outcome.installedPackages ?: cur.installedPackages,
                         workspaceFiles = refreshedFiles,
@@ -3319,6 +3565,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         storageAnalysisJob?.cancel()
         ggufDownloadJob?.cancel()
         webShareServer.stop()
+        localLlamaServer.destroy()
     }
 
     private fun emitToast(message: String) {

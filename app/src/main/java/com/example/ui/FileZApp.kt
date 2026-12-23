@@ -459,22 +459,24 @@ fun FileZApp(
                                 uiState = uiState,
                                 catalogModels = viewModel.llamaCppEngine.catalogModels,
                                 selectedModel = viewModel.activeLlamaModel(),
-                                installScript = viewModel.llamaCppEngine.buildTermuxInstallScript(),
-                                launchCommand = viewModel.buildTermuxLlamaServerCommand(),
                                 onSelectModel = viewModel::selectLlamaModel,
                                 onDownloadModel = viewModel::downloadLlamaModel,
+                                onLoadLocalGguf = { file -> viewModel.loadLocalGgufIntoInApkServer(file.path) },
                                 onDeleteLocalGguf = viewModel::deleteLocalGguf,
                                 onScanLocalGguf = viewModel::scanLocalGgufFiles,
                                 onEndpointChange = viewModel::updateLlamaEndpoint,
+                                onToggleInApkServer = viewModel::toggleInApkLlamaServer,
                                 onCheckServerHealth = viewModel::checkLlamaServerHealth,
+                                onUnloadModel = viewModel::unloadInApkLlamaModel,
+                                onUpdateInApkConfig = viewModel::updateInApkLlamaConfig,
+                                onSetIdleAutoSleep = viewModel::setIdleAutoSleep,
                                 onCommitStyleChange = viewModel::updateAiCommitStyle,
                                 onCommitContextNoteChange = viewModel::updateAiCommitContextNote,
                                 onGenerateConciseCommit = { viewModel.generateConciseCommitWithAiZero(false) },
                                 onApplyCommitToPush = viewModel::applyGeneratedCommitToPush,
                                 onSendCopilotPrompt = viewModel::sendAiZeroCopilotPrompt,
                                 onClearChat = viewModel::clearAiZeroChat,
-                                onCopyText = copyToClipboard,
-                                onOpenTermux = { viewModel.selectTab(AppTab.TERMUX) }
+                                onCopyText = copyToClipboard
                             )
 
                             AppTab.SIMULATOR -> SimulatorScreen(

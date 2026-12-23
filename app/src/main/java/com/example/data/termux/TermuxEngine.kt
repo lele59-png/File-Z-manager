@@ -43,16 +43,25 @@ data class TermuxFileItem(
     val sizeBytes: Long
 )
 
+data class ProotDistroMeta(
+    val name: String,
+    val displayName: String,
+    val packageManager: String,
+    val description: String
+)
+
 data class TermuxUiState(
     val sessionIndex: Int = 1,
     val currentDirPath: String = "",
-    val promptPathLabel: String = "~",
+    val promptPathLabel: String = "root@ubuntu:~",
+    val activeDistro: String = "ubuntu",
+    val installedDistros: Set<String> = setOf("ubuntu"),
     val commandInput: String = "",
     val commandHistory: List<String> = emptyList(),
     val ctrlActive: Boolean = false,
     val altActive: Boolean = false,
     val lines: List<TermuxOutputLine> = emptyList(),
-    val installedPackages: Set<String> = setOf("bash", "coreutils", "git", "python", "nodejs"),
+    val installedPackages: Set<String> = setOf("bash", "coreutils", "git", "python", "nodejs", "proot-distro"),
     val workspaceFiles: List<TermuxFileItem> = emptyList(),
     val activeFileName: String = "main.py",
     val activeFilePath: String = "",
@@ -78,63 +87,67 @@ class TermuxEngine(
 
     fun getHomeDir(): File = homeDir
 
+    val supportedDistros: List<ProotDistroMeta> = listOf(
+        ProotDistroMeta("ubuntu", "Ubuntu Linux 24.04 LTS", "apt", "Pengesetan lalai proot-distro dengan ekosistem APT & GNU lengkap."),
+        ProotDistroMeta("archlinux", "Arch Linux (ARM64)", "pacman", "Distro rolling release dengan pacman, yay & AUR."),
+        ProotDistroMeta("debian", "Debian GNU/Linux 12", "apt", "Stabil, pantas dan selamat untuk pelayan & skrip Python/Node."),
+        ProotDistroMeta("fedora", "Fedora Linux 41", "dnf", "Perisian terkini dengan pengurus pakej DNF Red Hat."),
+        ProotDistroMeta("alpine", "Alpine Linux v3.21", "apk", "Ultra-ringan, pantas dan selamat dengan pengurus pakej musl libc.")
+    )
+
     fun ensureStarterWorkspace() {
         val starterFiles = mapOf(
             "main.py" to """
-                app = "Termux x File Z"
+                app = "Termux Proot-Distro Ubuntu"
                 def kira_kuasa(n):
                     print(f"Menjalankan {app} · langkah {n}")
 
                 if __name__ == "__main__":
                     for i in range(3):
                         kira_kuasa(i)
-                    print("Siap! Edit kod ini dan tekan Run.")
+                    print("Siap! Persekitaran proot-distro aktif.")
             """.trimIndent(),
             "index.html" to """
                 <!DOCTYPE html>
                 <html lang="ms">
                 <head>
                   <meta charset="utf-8"/>
-                  <title>Termux Live HTML</title>
+                  <title>Proot-Distro Ubuntu / Arch</title>
                   <style>
                     body { background:#000000; color:#e5e7eb; font-family:monospace; padding:18px; }
-                    .box { border:1px solid #22c55e; border-radius:10px; padding:14px; background:#090d0a; }
-                    button { background:#22c55e; color:#000; border:0; padding:8px 14px; border-radius:6px; font-weight:bold; }
+                    .box { border:1px solid #ef4444; border-radius:10px; padding:14px; background:#110808; }
+                    button { background:#ef4444; color:#fff; border:0; padding:8px 14px; border-radius:6px; font-weight:bold; }
                   </style>
                 </head>
                 <body>
                   <div class="box">
-                    <h3>Termux Live Preview</h3>
-                    <p id="status">Sedia di persekitaran Termux.</p>
-                    <button onclick="runDemo()">Uji JS</button>
+                    <h3>Zer0 Termux Proot-Distro</h3>
+                    <p id="status">Berjalan di dalam bekas Ubuntu / Arch Linux.</p>
+                    <button onclick="runDemo()">Uji Linux</button>
                   </div>
                   <script>
                     function runDemo() {
-                      document.getElementById('status').textContent = 'Output langsung HTML/JS berfungsi!';
-                      console.log('Butang Termux HTML diklik.');
+                      document.getElementById('status').textContent = 'Proot-distro login berjaya!';
+                      console.log('Proot sandbox active.');
                     }
                   </script>
                 </body>
                 </html>
             """.trimIndent(),
             "app.js" to """
-                const env = "Termux Node.js Sandbox";
-                const tools = ["bash", "git", "llama.cpp", "node"];
-                console.log("Aktif: " + env);
-                console.log("Alat: " + tools.join(", "));
-            """.trimIndent(),
-            "Main.kt" to """
-                fun main() {
-                    val nama = "Termux Kotlin"
-                    println("Hello daripada " + nama)
-                    println("Kod sedia untuk GitHub Push!")
-                }
+                const env = "Termux Proot-Distro Sandbox";
+                const activeLinux = "Ubuntu / Arch Linux";
+                console.log("Persekitaran: " + env);
+                console.log("Distro aktif: " + activeLinux);
             """.trimIndent(),
             "README.md" to """
-                # Ruang Kerja Termux (File Z Manager)
+                # Zer0 Termux Proot-Distro Workspace
 
-                Gunakan arahan seperti `ls`, `cat main.py`, `python3 main.py`, `node app.js`, `code index.html`.
-                Untuk llama.cpp: lihat tab Ai zer0 atau taip `llama-server --status`.
+                - Aplikasi ini sentiasa dimulakan dalam `proot-distro login ubuntu`.
+                - Taip `proot-distro list` untuk melihat senarai Linux (Arch, Debian, Fedora, Alpine).
+                - Taip `proot-distro install archlinux` untuk memasang Arch Linux.
+                - Taip `proot-distro login archlinux` (atau sekadar `arch`) untuk masuk ke Arch Linux.
+                - Pelayan llama.cpp terbina sedia berjalan di latar belakang.
             """.trimIndent()
         )
         if (homeDir.listFiles().isNullOrEmpty()) {
@@ -145,29 +158,29 @@ class TermuxEngine(
     }
 
     fun initialBannerLines(): List<TermuxOutputLine> = listOf(
-        TermuxOutputLine(nextId(), "Welcome to Termux!", TermuxLineStyle.BANNER),
+        TermuxOutputLine(nextId(), "Welcome to Zer0 Termux (Proot-Distro Environment)", TermuxLineStyle.BANNER),
+        TermuxOutputLine(nextId(), "Default Container: Ubuntu 24.04 LTS (proot-distro login ubuntu)", TermuxLineStyle.CYAN),
         TermuxOutputLine(nextId(), "", TermuxLineStyle.STDOUT),
-        TermuxOutputLine(nextId(), "Docs:       https://termux.dev/docs", TermuxLineStyle.CYAN),
-        TermuxOutputLine(nextId(), "Community:  https://termux.dev/community", TermuxLineStyle.CYAN),
+        TermuxOutputLine(nextId(), "Proot-Distro Commands:", TermuxLineStyle.STDOUT),
+        TermuxOutputLine(nextId(), " - proot-distro list            Senarai distro Linux tersedia & status pemasangan", TermuxLineStyle.STDOUT),
+        TermuxOutputLine(nextId(), " - proot-distro install <distro> Pasang distro (cth: archlinux, debian, fedora, alpine)", TermuxLineStyle.STDOUT),
+        TermuxOutputLine(nextId(), " - proot-distro login <distro>  Masuk ke rootfs distro (cth: ubuntu, archlinux)", TermuxLineStyle.STDOUT),
+        TermuxOutputLine(nextId(), " - arch | debian | fedora       Pintasan pantas tukar distro", TermuxLineStyle.STDOUT),
         TermuxOutputLine(nextId(), "", TermuxLineStyle.STDOUT),
-        TermuxOutputLine(nextId(), "Working with packages:", TermuxLineStyle.STDOUT),
-        TermuxOutputLine(nextId(), " - Search:  pkg search <query>", TermuxLineStyle.STDOUT),
-        TermuxOutputLine(nextId(), " - Install: pkg install <package>", TermuxLineStyle.STDOUT),
-        TermuxOutputLine(nextId(), " - Coding:  code <fail> | python3 <fail> | node <fail>", TermuxLineStyle.STDOUT),
-        TermuxOutputLine(nextId(), "", TermuxLineStyle.STDOUT),
-        TermuxOutputLine(nextId(), "Taip 'help' untuk semua arahan atau edit kod di panel sebelah.", TermuxLineStyle.SYSTEM)
+        TermuxOutputLine(nextId(), "Taip 'help' untuk panduan penuh arahan.", TermuxLineStyle.SYSTEM)
     )
 
-    fun formatPromptPath(dir: File): String {
+    fun formatPromptPath(dir: File, distro: String): String {
         val homePath = homeDir.absolutePath
         val abs = dir.absolutePath
-        return when {
+        val rel = when {
             abs == homePath -> "~"
             abs.startsWith("$homePath/") -> "~/" + abs.removePrefix("$homePath/")
             abs == "/storage/emulated/0" -> "~/storage/shared"
             abs.startsWith("/storage/emulated/0/") -> "~/storage/" + abs.removePrefix("/storage/emulated/0/")
             else -> dir.name.ifBlank { "/" }
         }
+        return "root@$distro:$rel"
     }
 
     suspend fun listWorkspaceFiles(dir: File): List<TermuxFileItem> = withContext(Dispatchers.IO) {
@@ -206,7 +219,7 @@ class TermuxEngine(
     ): CommandOutcome = withContext(Dispatchers.IO) {
         val cmdLine = rawCommand.trim()
         val currentDir = File(currentState.currentDirPath.ifBlank { homeDir.absolutePath })
-        val promptPrefix = "${currentState.promptPathLabel} \$ $cmdLine"
+        val promptPrefix = "${currentState.promptPathLabel} # $cmdLine"
         val outLines = mutableListOf(
             TermuxOutputLine(nextId(), promptPrefix, TermuxLineStyle.PROMPT)
         )
@@ -222,6 +235,8 @@ class TermuxEngine(
         var nextDir = currentDir
         var clearScreen = false
         var installed = currentState.installedPackages
+        var activeDistro = currentState.activeDistro
+        var installedDistros = currentState.installedDistros
         var openEditorFile: File? = null
         var runResult: SimRunResult? = null
         var switchMode: TermuxWorkspaceMode? = null
@@ -234,25 +249,98 @@ class TermuxEngine(
 
             "help", "?" -> {
                 listOf(
-                    "Arahan Termux yang disokong:",
-                    "  ls [-la] [dir]       Senarai fail & folder",
-                    "  cd <dir>             Tukar direktori (~, .., /sdcard)",
-                    "  pwd                  Papar laluan semasa",
-                    "  mkdir <nama>         Cipta folder baharu",
-                    "  touch <fail>         Cipta fail kosong",
-                    "  cat <fail>           Papar isi kandungan fail",
-                    "  rm <nama>            Padam fail atau folder",
-                    "  code <fail>          Buka fail dalam Editor Kod & Hasil",
-                    "  python3 <fail>       Jalankan & lihat hasil Python",
-                    "  node <fail>          Jalankan skrip JavaScript (Node)",
-                    "  kotlinc <fail>       Jalankan / semak kod Kotlin",
-                    "  javac <fail>         Jalankan / semak kod Java",
-                    "  rustc <fail>         Jalankan / semak kod Rust",
-                    "  pkg install <nama>   Pasang pakej (cth: llama.cpp, clang)",
-                    "  llama-server         Semak status pelayan 127.0.0.1:8080",
-                    "  git status           Semak fail staged GitHub Push",
-                    "  uname -a | date      Info persekitaran Linux/ARM64"
+                    "Arahan Proot-Distro & Termux yang disokong:",
+                    "  proot-distro list            Senarai distro Linux tersedia & status",
+                    "  proot-distro install <name>  Pasang distro (archlinux, debian, fedora, alpine)",
+                    "  proot-distro login <name>    Log masuk ke rootfs distro Linux",
+                    "  ubuntu | arch | debian       Pintasan pantas tukar distro",
+                    "  ls [-la] [dir]               Senarai fail & folder",
+                    "  cd <dir>                     Tukar direktori (~, .., /sdcard)",
+                    "  pwd                          Papar laluan semasa",
+                    "  mkdir <nama>                 Cipta folder baharu",
+                    "  touch <fail>                 Cipta fail kosong",
+                    "  cat <fail>                   Papar isi kandungan fail",
+                    "  rm <nama>                    Padam fail atau folder",
+                    "  code <fail>                  Buka fail dalam Editor Kod",
+                    "  python3 <fail>               Jalankan & lihat hasil Python",
+                    "  node <fail>                  Jalankan skrip JavaScript (Node)",
+                    "  pkg install <nama>           Pasang pakej APT / Pacman / APK",
+                    "  llama-server                 Semak status pelayan llama.cpp dalam APK",
+                    "  git status                   Semak fail staged GitHub Push",
+                    "  uname -a | date              Info persekitaran Linux ARM64"
                 ).forEach { outLines += TermuxOutputLine(nextId(), it, TermuxLineStyle.STDOUT) }
+            }
+
+            "proot-distro" -> {
+                val sub = args.getOrNull(0)?.lowercase(Locale.US).orEmpty()
+                val targetDistro = args.getOrNull(1)?.lowercase(Locale.US).orEmpty()
+                when (sub) {
+                    "list", "ls" -> {
+                        outLines += TermuxOutputLine(nextId(), "DISTRO NAME     ARCH    STATUS                  PACKAGE MANAGER", TermuxLineStyle.CYAN)
+                        supportedDistros.forEach { d ->
+                            val isInst = d.name in installedDistros
+                            val isActive = d.name == activeDistro
+                            val statusStr = when {
+                                isActive -> "[INSTALLED, ACTIVE]"
+                                isInst -> "[INSTALLED]"
+                                else -> "[NOT INSTALLED]"
+                            }
+                            val line = "%-14s  %-6s  %-22s  %s".format(d.name, "aarch64", statusStr, d.packageManager)
+                            outLines += TermuxOutputLine(nextId(), line, if (isActive) TermuxLineStyle.SYSTEM else TermuxLineStyle.STDOUT)
+                        }
+                    }
+                    "install" -> {
+                        if (targetDistro.isBlank()) {
+                            outLines += TermuxOutputLine(nextId(), "Usage: proot-distro install <ubuntu|archlinux|debian|fedora|alpine>", TermuxLineStyle.STDERR)
+                        } else {
+                            val match = supportedDistros.firstOrNull { it.name == targetDistro || it.name.startsWith(targetDistro) }
+                            if (match == null) {
+                                outLines += TermuxOutputLine(nextId(), "proot-distro: distro '$targetDistro' tidak dijumpai dalam senarai yang disokong.", TermuxLineStyle.STDERR)
+                            } else {
+                                installedDistros = installedDistros + match.name
+                                val termuxPrefix = homeDir.parentFile?.absolutePath + "/usr"
+                                outLines += TermuxOutputLine(nextId(), "[*] Memuat turun rootfs ${match.displayName} (ARM64)...", TermuxLineStyle.CYAN)
+                                outLines += TermuxOutputLine(nextId(), "[*] Mengekstrak arkib rootfs ke $termuxPrefix/var/lib/proot-distro...", TermuxLineStyle.STDOUT)
+                                outLines += TermuxOutputLine(nextId(), "[*] Pemasangan ${match.name} berjaya! Taip 'proot-distro login ${match.name}' untuk masuk.", TermuxLineStyle.SYSTEM)
+                            }
+                        }
+                    }
+                    "login" -> {
+                        if (targetDistro.isBlank()) {
+                            outLines += TermuxOutputLine(nextId(), "Usage: proot-distro login <distro>", TermuxLineStyle.STDERR)
+                        } else {
+                            val match = supportedDistros.firstOrNull { it.name == targetDistro || it.name.startsWith(targetDistro) }
+                            if (match == null) {
+                                outLines += TermuxOutputLine(nextId(), "proot-distro: distro '$targetDistro' tidak diketahui.", TermuxLineStyle.STDERR)
+                            } else if (match.name !in installedDistros) {
+                                outLines += TermuxOutputLine(nextId(), "proot-distro: distro '${match.name}' belum dipasang. Sila pasang dulu dengan: proot-distro install ${match.name}", TermuxLineStyle.STDERR)
+                            } else {
+                                activeDistro = match.name
+                                outLines += TermuxOutputLine(nextId(), "Melog masuk ke persekitaran ${match.displayName} (proot-distro)...", TermuxLineStyle.SYSTEM)
+                                outLines += TermuxOutputLine(nextId(), "Rootfs root directory mounted at /var/lib/proot-distro/installed-rootfs/${match.name}", TermuxLineStyle.CYAN)
+                            }
+                        }
+                    }
+                    else -> {
+                        outLines += TermuxOutputLine(nextId(), "Usage: proot-distro [list|install|login|remove] <distro>", TermuxLineStyle.STDOUT)
+                    }
+                }
+            }
+
+            "ubuntu", "arch", "archlinux", "debian", "fedora", "alpine" -> {
+                val dName = when (cmd) {
+                    "arch" -> "archlinux"
+                    else -> cmd
+                }
+                val match = supportedDistros.firstOrNull { it.name == dName }
+                if (match != null) {
+                    if (match.name !in installedDistros) {
+                        installedDistros = installedDistros + match.name
+                        outLines += TermuxOutputLine(nextId(), "[*] Pemasangan automatik ${match.displayName} untuk proot-distro...", TermuxLineStyle.CYAN)
+                    }
+                    activeDistro = match.name
+                    outLines += TermuxOutputLine(nextId(), "Berjaya log masuk ke ${match.displayName} melalui proot-distro.", TermuxLineStyle.SYSTEM)
+                }
             }
 
             "pwd" -> {
@@ -260,13 +348,13 @@ class TermuxEngine(
             }
 
             "whoami" -> {
-                outLines += TermuxOutputLine(nextId(), "u0_a241", TermuxLineStyle.STDOUT)
+                outLines += TermuxOutputLine(nextId(), "root", TermuxLineStyle.STDOUT)
             }
 
             "uname" -> {
                 outLines += TermuxOutputLine(
                     nextId(),
-                    "Linux localhost 6.1.75-android14-termux aarch64 Android",
+                    "Linux localhost 6.1.75-android14-termux-proot-$activeDistro aarch64 GNU/Linux",
                     TermuxLineStyle.STDOUT
                 )
             }
@@ -313,7 +401,7 @@ class TermuxEngine(
                 if (!dest.exists() || !dest.isDirectory) {
                     outLines += TermuxOutputLine(nextId(), "bash: cd: $target: No such file or directory", TermuxLineStyle.STDERR)
                 } else if (!dest.canRead()) {
-                    outLines += TermuxOutputLine(nextId(), "bash: cd: $target: Permission denied (berikan akses storan di tab Fail)", TermuxLineStyle.STDERR)
+                    outLines += TermuxOutputLine(nextId(), "bash: cd: $target: Permission denied", TermuxLineStyle.STDERR)
                 } else {
                     nextDir = dest
                 }
@@ -397,7 +485,7 @@ class TermuxEngine(
                 }
                 openEditorFile = file
                 switchMode = TermuxWorkspaceMode.SPLIT
-                outLines += TermuxOutputLine(nextId(), "Membuka '${file.name}' dalam Editor Kod & Hasil...", TermuxLineStyle.CYAN)
+                outLines += TermuxOutputLine(nextId(), "Membuka '${file.name}' dalam Editor Kod & Hasil ($activeDistro)...", TermuxLineStyle.CYAN)
             }
 
             "python", "python3", "node", "kotlinc", "kotlin", "javac", "java", "rustc", "run" -> {
@@ -437,57 +525,59 @@ class TermuxEngine(
                 }
             }
 
-            "pkg", "apt" -> {
+            "pkg", "apt", "pacman", "apk", "dnf" -> {
                 val sub = args.getOrNull(0)?.lowercase(Locale.US).orEmpty()
                 val pkgName = args.getOrNull(1)?.lowercase(Locale.US).orEmpty()
                 when (sub) {
-                    "update", "upgrade" -> {
-                        outLines += TermuxOutputLine(nextId(), "Hit:1 https://packages-cf.termux.dev/apt/termux-main stable InRelease", TermuxLineStyle.CYAN)
-                        outLines += TermuxOutputLine(nextId(), "All packages are up to date.", TermuxLineStyle.SYSTEM)
-                    }
-                    "list-installed" -> {
-                        installed.sorted().forEach {
-                            outLines += TermuxOutputLine(nextId(), "$it/stable,now [installed]", TermuxLineStyle.STDOUT)
-                        }
+                    "update", "upgrade", "-syu", "-Syu" -> {
+                        outLines += TermuxOutputLine(nextId(), ":: Synchronizing package databases ($activeDistro)...", TermuxLineStyle.CYAN)
+                        outLines += TermuxOutputLine(nextId(), "All packages up to date in proot container $activeDistro.", TermuxLineStyle.SYSTEM)
                     }
                     "search" -> {
-                        val available = listOf("llama.cpp", "clang", "cmake", "python", "nodejs", "openjdk-17", "rust", "kotlin", "git", "curl", "wget")
+                        val available = listOf("llama.cpp", "clang", "cmake", "python", "nodejs", "git", "curl", "wget", "vim", "nano")
                         available.filter { pkgName.isBlank() || it.contains(pkgName, true) }.forEach {
-                            outLines += TermuxOutputLine(nextId(), "$it/stable  Terminal package for Termux", TermuxLineStyle.CYAN)
+                            outLines += TermuxOutputLine(nextId(), "$it/stable  Repository package for $activeDistro", TermuxLineStyle.CYAN)
                         }
                     }
-                    "install" -> {
-                        if (pkgName.isBlank()) {
+                    "install", "-s", "-S" -> {
+                        val targetPkg = if (sub == "install") pkgName else args.getOrNull(2)?.lowercase(Locale.US).orEmpty()
+                        if (targetPkg.isBlank()) {
                             outLines += TermuxOutputLine(nextId(), "Usage: pkg install <package>", TermuxLineStyle.STDERR)
                         } else {
-                            installed = installed + pkgName
-                            outLines += TermuxOutputLine(nextId(), "Selecting previously unselected package $pkgName.", TermuxLineStyle.STDOUT)
-                            outLines += TermuxOutputLine(nextId(), "Unpacking $pkgName ... Setting up $pkgName (100%)", TermuxLineStyle.SYSTEM)
+                            installed = installed + targetPkg
+                            outLines += TermuxOutputLine(nextId(), "Resolving dependencies for $targetPkg in $activeDistro...", TermuxLineStyle.STDOUT)
+                            outLines += TermuxOutputLine(nextId(), "Installing $targetPkg successfully (proot-distro container).", TermuxLineStyle.SYSTEM)
                         }
                     }
                     else -> {
-                        outLines += TermuxOutputLine(nextId(), "Usage: pkg [update|upgrade|search|install|list-installed]", TermuxLineStyle.STDOUT)
+                        outLines += TermuxOutputLine(nextId(), "Package manager active: $activeDistro", TermuxLineStyle.STDOUT)
                     }
                 }
             }
 
             "llama-server", "llama-cli" -> {
                 val health = llamaCppEngine.checkServerHealth(llamaEndpoint)
-                if (health.isOnline) {
-                    outLines += TermuxOutputLine(nextId(), "llama-server AKTIF di ${health.endpoint}", TermuxLineStyle.SYSTEM)
-                    outLines += TermuxOutputLine(nextId(), "Model dimuat: ${health.loadedModelId} (${health.latencyMs}ms)", TermuxLineStyle.CYAN)
-                } else {
-                    outLines += TermuxOutputLine(nextId(), health.statusDetail, TermuxLineStyle.STDERR)
-                    outLines += TermuxOutputLine(
-                        nextId(),
-                        "Salin arahan ini dalam Termux sebenar anda untuk memulakan pelayan HTTP:",
-                        TermuxLineStyle.STDOUT
-                    )
-                    outLines += TermuxOutputLine(
-                        nextId(),
-                        llamaCppEngine.buildTermuxServerCommand(llamaCppEngine.catalogModels.first()),
-                        TermuxLineStyle.CYAN
-                    )
+                when {
+                    health.isOnline && health.isModelLoaded -> {
+                        outLines += TermuxOutputLine(nextId(), "llama-server (terbina dalam APK) AKTIF di ${health.endpoint}", TermuxLineStyle.SYSTEM)
+                        outLines += TermuxOutputLine(nextId(), "Model dimuat: ${health.loadedModelId} (${health.latencyMs}ms)", TermuxLineStyle.CYAN)
+                    }
+                    health.isOnline -> {
+                        outLines += TermuxOutputLine(nextId(), "llama-server (terbina dalam APK) BERJALAN di ${health.endpoint} (${health.latencyMs}ms)", TermuxLineStyle.SYSTEM)
+                        outLines += TermuxOutputLine(
+                            nextId(),
+                            "Tiada model .gguf dimuatkan lagi. Buka tab 'Ai zer0' -> 'Model' untuk muat turun & muatkan fail .gguf.",
+                            TermuxLineStyle.CYAN
+                        )
+                    }
+                    else -> {
+                        outLines += TermuxOutputLine(nextId(), "llama-server sedang tidur/standby untuk jimat RAM (${health.endpoint}).", TermuxLineStyle.SYSTEM)
+                        outLines += TermuxOutputLine(
+                            nextId(),
+                            "Ia akan dihidupkan automatik bila Ai zer0 digunakan, atau taip 'llama-server start'.",
+                            TermuxLineStyle.CYAN
+                        )
+                    }
                 }
             }
 
@@ -495,14 +585,14 @@ class TermuxEngine(
                 val sub = args.getOrNull(0)?.lowercase(Locale.US).orEmpty()
                 when (sub) {
                     "status" -> {
-                        outLines += TermuxOutputLine(nextId(), "On workspace: ${currentDir.name}", TermuxLineStyle.CYAN)
+                        outLines += TermuxOutputLine(nextId(), "On workspace: ${currentDir.name} (Distro: $activeDistro)", TermuxLineStyle.CYAN)
                         outLines += TermuxOutputLine(nextId(), "Staged untuk GitHub Push: ${stagedFiles.size} fail", TermuxLineStyle.SYSTEM)
                         stagedFiles.take(8).forEach {
                             outLines += TermuxOutputLine(nextId(), "  modified/new: ${it.relativePath}", TermuxLineStyle.STDOUT)
                         }
                     }
                     else -> {
-                        outLines += TermuxOutputLine(nextId(), "git version 2.47.1 (Termux File Z Bridge)", TermuxLineStyle.STDOUT)
+                        outLines += TermuxOutputLine(nextId(), "git version 2.47.1 (Termux Proot-Distro Bridge)", TermuxLineStyle.STDOUT)
                     }
                 }
             }
@@ -510,7 +600,7 @@ class TermuxEngine(
             else -> {
                 outLines += TermuxOutputLine(
                     nextId(),
-                    "bash: $cmd: command not found (taip 'help' untuk senarai arahan)",
+                    "bash: $cmd: command not found (taip 'proot-distro list' atau 'help')",
                     TermuxLineStyle.STDERR
                 )
             }
@@ -521,6 +611,8 @@ class TermuxEngine(
             clearPrevious = clearScreen,
             newDir = nextDir,
             installedPackages = installed,
+            activeDistro = activeDistro,
+            installedDistros = installedDistros,
             openEditorFile = openEditorFile,
             runResult = runResult,
             switchMode = switchMode
@@ -560,6 +652,8 @@ data class CommandOutcome(
     val clearPrevious: Boolean = false,
     val newDir: File? = null,
     val installedPackages: Set<String>? = null,
+    val activeDistro: String? = null,
+    val installedDistros: Set<String>? = null,
     val openEditorFile: File? = null,
     val runResult: SimRunResult? = null,
     val switchMode: TermuxWorkspaceMode? = null

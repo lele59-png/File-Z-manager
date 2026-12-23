@@ -48,9 +48,11 @@ data class LocalGgufFile(
 data class LlamaServerStatus(
     val endpoint: String = DEFAULT_LLAMA_ENDPOINT,
     val isOnline: Boolean = false,
+    val isInApkServer: Boolean = false,
+    val isModelLoaded: Boolean = false,
     val loadedModelId: String = "",
     val latencyMs: Long = 0L,
-    val statusDetail: String = "Pelayan llama-server (127.0.0.1:8080) belum aktif"
+    val statusDetail: String = "Mod standby jimat RAM (berjalan automatik bila diperlukan)"
 ) {
     companion object {
         const val DEFAULT_LLAMA_ENDPOINT = "http://127.0.0.1:8080"
@@ -102,6 +104,36 @@ class LlamaCppEngine(private val context: Context) {
 
     val catalogModels: List<LlamaCppModel> = listOf(
         LlamaCppModel(
+            id = "qwen25-coder-0.5b",
+            displayName = "Qwen2.5-Coder-0.5B-Instruct",
+            parameterSize = "0.5B",
+            quantization = "Q4_K_M",
+            ggufFileName = "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+            hfRepo = "Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF",
+            downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+            sizeBytes = 398_000_000L,
+            minRamGb = 2,
+            contextWindow = 8192,
+            category = LlamaModelCategory.CODING,
+            description = "Paling ringan untuk terus berjalan dalam APK: autolengkap kod & jana mesej commit pantas.",
+            isRecommendedForCommit = true
+        ),
+        LlamaCppModel(
+            id = "smollm2-360m",
+            displayName = "SmolLM2-360M-Instruct",
+            parameterSize = "360M",
+            quantization = "Q4_K_M",
+            ggufFileName = "SmolLM2-360M-Instruct-Q4_K_M.gguf",
+            hfRepo = "bartowski/SmolLM2-360M-Instruct-GGUF",
+            downloadUrl = "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf",
+            sizeBytes = 271_000_000L,
+            minRamGb = 1,
+            contextWindow = 8192,
+            category = LlamaModelCategory.LIGHTWEIGHT,
+            description = "Saiz ultra-kecil (~271 MB) untuk ujian segera & peranti RAM terhad terus di dalam APK.",
+            isRecommendedForCommit = true
+        ),
+        LlamaCppModel(
             id = "qwen25-coder-1.5b",
             displayName = "Qwen2.5-Coder-1.5B-Instruct",
             parameterSize = "1.5B",
@@ -113,7 +145,7 @@ class LlamaCppEngine(private val context: Context) {
             minRamGb = 3,
             contextWindow = 8192,
             category = LlamaModelCategory.CODING,
-            description = "Paling pantas di telefon untuk autolengkap kod, semakan ralat & jana mesej commit ringkas.",
+            description = "Paling seimbang di telefon untuk autolengkap kod, semakan ralat & jana mesej commit ringkas.",
             isRecommendedForCommit = true
         ),
         LlamaCppModel(
@@ -325,8 +357,13 @@ class LlamaCppEngine(private val context: Context) {
         val start = System.currentTimeMillis()
         runCatching {
             val healthReq = Request.Builder().url("$normalized/health").get().build()
+            var isInApk = false
+            var modelLoaded = true
+            var loadedModel = "llama.cpp-model"
+
             client.newCall(healthReq).execute().use { resp ->
                 val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                val healthBody = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     return@withContext LlamaServerStatus(
                         endpoint = normalized,
@@ -335,34 +372,57 @@ class LlamaCppEngine(private val context: Context) {
                         statusDetail = "HTTP ${resp.code} dari $normalized/health"
                     )
                 }
+                val hJson = runCatching { JSONObject(healthBody) }.getOrNull()
+                if (hJson != null) {
+                    isInApk = hJson.optBoolean("in_apk", false)
+                    if (hJson.has("model_loaded")) {
+                        modelLoaded = hJson.optBoolean("model_loaded", false)
+                    }
+                    val mName = hJson.optString("model_name", "").trim()
+                    if (mName.isNotBlank()) {
+                        loadedModel = mName
+                    }
+                }
             }
-            var loadedModel = "llama.cpp-model"
-            runCatching {
-                val modelsReq = Request.Builder().url("$normalized/v1/models").get().build()
-                client.newCall(modelsReq).execute().use { mResp ->
-                    val raw = mResp.body?.string().orEmpty()
-                    if (mResp.isSuccessful && raw.isNotBlank()) {
-                        val json = JSONObject(raw)
-                        val data = json.optJSONArray("data")
-                        if (data != null && data.length() > 0) {
-                            loadedModel = data.getJSONObject(0).optString("id", loadedModel)
+
+            if (!isInApk || modelLoaded) {
+                runCatching {
+                    val modelsReq = Request.Builder().url("$normalized/v1/models").get().build()
+                    client.newCall(modelsReq).execute().use { mResp ->
+                        val raw = mResp.body?.string().orEmpty()
+                        if (mResp.isSuccessful && raw.isNotBlank()) {
+                            val json = JSONObject(raw)
+                            val data = json.optJSONArray("data")
+                            if (data != null && data.length() > 0) {
+                                loadedModel = data.getJSONObject(0).optString("id", loadedModel)
+                            }
                         }
                     }
                 }
             }
+
             val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            val detail = when {
+                isInApk && modelLoaded -> "Pelayan APK aktif · $loadedModel (${elapsed}ms)"
+                isInApk -> "Pelayan APK berjalan di $normalized (${elapsed}ms) · Sedia memuatkan fail .gguf"
+                else -> "Aktif · $loadedModel (${elapsed}ms)"
+            }
             LlamaServerStatus(
                 endpoint = normalized,
                 isOnline = true,
-                loadedModelId = loadedModel,
+                isInApkServer = isInApk,
+                isModelLoaded = modelLoaded,
+                loadedModelId = if (modelLoaded) loadedModel else "",
                 latencyMs = elapsed,
-                statusDetail = "Aktif · $loadedModel (${elapsed}ms)"
+                statusDetail = detail
             )
         }.getOrElse { err ->
             LlamaServerStatus(
                 endpoint = normalized,
                 isOnline = false,
-                statusDetail = "Tidak disambung (${err.javaClass.simpleName}): jalankan llama-server di Termux pada $normalized"
+                isInApkServer = false,
+                isModelLoaded = false,
+                statusDetail = "Pelayan belum berjalan pada $normalized (${err.javaClass.simpleName})"
             )
         }
     }
@@ -585,20 +645,13 @@ class LlamaCppEngine(private val context: Context) {
         }
     }
 
-    fun buildTermuxInstallScript(): String = """
-        pkg update -y && pkg install -y clang cmake git wget
-        git clone https://github.com/ggml-org/llama.cpp ~/llama.cpp
-        cd ~/llama.cpp && cmake -B build && cmake --build build --config Release -j4
-    """.trimIndent()
-
-    fun buildTermuxServerCommand(
+    fun buildInApkServerSummary(
         model: LlamaCppModel,
-        localPath: String? = null,
-        port: Int = 8080,
-        threads: Int = 4
+        endpoint: String,
+        localPath: String? = null
     ): String {
-        val modelArg = localPath ?: "~/models/${model.ggufFileName}"
-        return "~/llama.cpp/build/bin/llama-server -m \"$modelArg\" --host 127.0.0.1 --port $port -c ${model.contextWindow} -t $threads"
+        val modelLabel = localPath ?: model.ggufFileName
+        return "Pelayan terbina dalam APK: $endpoint · Model: $modelLabel (-c ${model.contextWindow})"
     }
 
     private fun normalizeEndpoint(raw: String): String {

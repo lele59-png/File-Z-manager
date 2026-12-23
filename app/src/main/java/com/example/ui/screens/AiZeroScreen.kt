@@ -66,14 +66,17 @@ fun AiZeroScreen(
     uiState: FileZUiState,
     catalogModels: List<LlamaCppModel>,
     selectedModel: LlamaCppModel,
-    installScript: String,
-    launchCommand: String,
     onSelectModel: (LlamaCppModel) -> Unit,
     onDownloadModel: (LlamaCppModel) -> Unit,
+    onLoadLocalGguf: (LocalGgufFile) -> Unit,
     onDeleteLocalGguf: (LocalGgufFile) -> Unit,
     onScanLocalGguf: () -> Unit,
     onEndpointChange: (String) -> Unit,
+    onToggleInApkServer: () -> Unit,
     onCheckServerHealth: () -> Unit,
+    onUnloadModel: () -> Unit,
+    onUpdateInApkConfig: (contextSize: Int, threads: Int) -> Unit,
+    onSetIdleAutoSleep: (enabled: Boolean, timeoutSeconds: Int) -> Unit,
     onCommitStyleChange: (CommitStyle) -> Unit,
     onCommitContextNoteChange: (String) -> Unit,
     onGenerateConciseCommit: () -> Unit,
@@ -81,7 +84,6 @@ fun AiZeroScreen(
     onSendCopilotPrompt: (String) -> Unit,
     onClearChat: () -> Unit,
     onCopyText: (String) -> Unit,
-    onOpenTermux: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     // 0 = Copilot & Commit, 1 = Model llama.cpp, 2 = Pelayan
@@ -117,7 +119,7 @@ fun AiZeroScreen(
                         style = MaterialTheme.typography.headlineMedium
                     )
                     Text(
-                        text = "Penganti Copilot & penjana mesej commit ringkas",
+                        text = "Pelayan llama.cpp terbina dalam APK · Jimat RAM automatik",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -126,20 +128,27 @@ fun AiZeroScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val inApk = uiState.inApkLlamaState
+                    val isModelActive = inApk.isServerRunning && inApk.loadedModelPath.isNotBlank()
+                    val isServerAwake = inApk.isServerRunning || uiState.llamaServerStatus.isOnline
                     Box(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
                             .background(
-                                if (uiState.llamaServerStatus.isOnline) {
-                                    MaterialTheme.colorScheme.secondary
-                                } else {
-                                    MaterialTheme.colorScheme.tertiary
+                                when {
+                                    isModelActive || uiState.llamaServerStatus.isModelLoaded -> MaterialTheme.colorScheme.secondary
+                                    isServerAwake -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.tertiary
                                 }
                             )
                     )
                     MonoBadge(
-                        text = if (uiState.llamaServerStatus.isOnline) "SERVER AKTIF" else "LOCAL GGUF"
+                        text = when {
+                            isModelActive || uiState.llamaServerStatus.isModelLoaded -> "APK AKTIF"
+                            isServerAwake -> "SEDIA GGUF"
+                            else -> "JIMAT RAM"
+                        }
                     )
                 }
             }
@@ -183,28 +192,32 @@ fun AiZeroScreen(
                 catalog = catalogModels,
                 selectedModelId = selectedModel.id,
                 localFiles = uiState.localGgufFiles,
+                loadedModelPath = uiState.inApkLlamaState.loadedModelPath,
+                isLoadingModel = uiState.inApkLlamaState.isLoadingModel,
                 downloadingModelId = uiState.downloadingGgufModelId,
                 downloadProgress = uiState.downloadingGgufProgress,
                 isScanning = uiState.isScanningGguf,
                 onSelectModel = onSelectModel,
                 onDownloadModel = onDownloadModel,
+                onLoadLocalGguf = onLoadLocalGguf,
                 onDeleteLocalGguf = onDeleteLocalGguf,
                 onScanLocal = onScanLocalGguf,
-                onCopyText = onCopyText,
                 modifier = Modifier.weight(1f)
             )
 
             2 -> AiZeroServerTab(
                 endpointInput = uiState.llamaEndpointInput,
                 serverStatus = uiState.llamaServerStatus,
+                inApkState = uiState.inApkLlamaState,
                 selectedModel = selectedModel,
-                installScript = installScript,
-                launchCommand = launchCommand,
                 isCheckingHealth = uiState.isCheckingLlamaHealth,
                 onEndpointChange = onEndpointChange,
+                onToggleInApkServer = onToggleInApkServer,
                 onCheckHealth = onCheckServerHealth,
-                onCopyCommand = onCopyText,
-                onOpenTermux = onOpenTermux,
+                onUnloadModel = onUnloadModel,
+                onUpdateInApkConfig = onUpdateInApkConfig,
+                onSetIdleAutoSleep = onSetIdleAutoSleep,
+                onOpenModelsTab = { subTab = 1 },
                 modifier = Modifier.weight(1f)
             )
 
@@ -379,7 +392,7 @@ fun AiZeroScreen(
                                     "Semak kod Termux saya sekarang",
                                     "Cadangkan mesej commit ringkas untuk fail staged",
                                     "Tulis fungsi Python baca fail JSON",
-                                    "Beri arahan llama-server untuk Termux"
+                                    "Terangkan cara jimat RAM dengan model GGUF"
                                 )
                                 items(quickPrompts) { qp ->
                                     FilterChip(
