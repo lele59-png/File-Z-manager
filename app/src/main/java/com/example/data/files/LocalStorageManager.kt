@@ -46,6 +46,45 @@ data class QuickStorageFolder(
     val path: String
 )
 
+enum class StorageAnalysisScope(val label: String) {
+    DEVICE("Storan Peranti"),
+    CURRENT_FOLDER("Folder Semasa")
+}
+
+enum class StorageCategoryType(val label: String) {
+    MEDIA("Media & Audio"),
+    CODE("Kod & Projek"),
+    DOCUMENTS("Dokumen"),
+    ARCHIVES_APK("Arkib & APK"),
+    OTHER("Fail Lain")
+}
+
+data class StorageCategoryBreakdown(
+    val category: StorageCategoryType,
+    val fileCount: Int,
+    val totalBytes: Long
+)
+
+data class DeviceStorageAnalysis(
+    val scope: StorageAnalysisScope,
+    val scopeLabel: String,
+    val totalCapacityBytes: Long,
+    val freeBytes: Long,
+    val usedBytes: Long,
+    val scannedFilesBytes: Long,
+    val totalScannedFiles: Int,
+    val totalScannedFolders: Int,
+    val categories: List<StorageCategoryBreakdown>,
+    val isTruncated: Boolean = false
+) {
+    val systemAndOtherBytes: Long
+        get() = if (scope == StorageAnalysisScope.DEVICE) {
+            (usedBytes - scannedFilesBytes).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+}
+
 class LocalStorageManager(private val context: Context) {
 
     fun hasAllFilesAccess(): Boolean {
@@ -330,6 +369,80 @@ class LocalStorageManager(private val context: Context) {
         }
     }
 
+    suspend fun analyzeStorage(
+        rootDir: File,
+        scope: StorageAnalysisScope,
+        scopeLabel: String,
+        maxFiles: Int = 20_000,
+        maxDurationMs: Long = 2_500L
+    ): DeviceStorageAnalysis = withContext(Dispatchers.IO) {
+        val stats = getStorageStats()
+        val counts = mutableMapOf<StorageCategoryType, Int>()
+        val bytes = mutableMapOf<StorageCategoryType, Long>()
+        var totalFiles = 0
+        var totalFolders = 0
+        var scannedBytes = 0L
+        var truncated = false
+
+        val startTime = System.currentTimeMillis()
+        val queue = ArrayDeque<File>()
+        if (rootDir.exists() && rootDir.isDirectory) {
+            queue.addLast(rootDir)
+        }
+
+        while (queue.isNotEmpty()) {
+            coroutineContext.ensureActive()
+            if (totalFiles >= maxFiles || (System.currentTimeMillis() - startTime) >= maxDurationMs) {
+                truncated = true
+                break
+            }
+            val dir = queue.removeFirst()
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            for (child in children) {
+                if (child.isDirectory) {
+                    totalFolders++
+                    if (child.canRead()) {
+                        queue.addLast(child)
+                    }
+                } else if (child.isFile) {
+                    val fileSize = runCatching { child.length() }.getOrDefault(0L).coerceAtLeast(0L)
+                    val category = classifyCategory(child.name, guessMimeType(child.name))
+                    counts[category] = (counts[category] ?: 0) + 1
+                    bytes[category] = (bytes[category] ?: 0L) + fileSize
+                    scannedBytes += fileSize
+                    totalFiles++
+                    if (totalFiles >= maxFiles) {
+                        truncated = true
+                        break
+                    }
+                }
+            }
+        }
+
+        val breakdown = StorageCategoryType.entries.mapNotNull { cat ->
+            val count = counts[cat] ?: 0
+            val catBytes = bytes[cat] ?: 0L
+            if (count > 0 || catBytes > 0L) {
+                StorageCategoryBreakdown(cat, count, catBytes)
+            } else {
+                null
+            }
+        }.sortedByDescending { it.totalBytes }
+
+        DeviceStorageAnalysis(
+            scope = scope,
+            scopeLabel = scopeLabel,
+            totalCapacityBytes = stats.totalBytes,
+            freeBytes = stats.freeBytes,
+            usedBytes = stats.usedBytes,
+            scannedFilesBytes = scannedBytes,
+            totalScannedFiles = totalFiles,
+            totalScannedFolders = totalFolders,
+            categories = breakdown,
+            isTruncated = truncated
+        )
+    }
+
     private fun isProbablyBinary(name: String, mimeType: String): Boolean {
         if (mimeType.startsWith("image/") || mimeType.startsWith("video/") ||
             mimeType.startsWith("audio/") || mimeType == "application/pdf" ||
@@ -341,6 +454,76 @@ class LocalStorageManager(private val context: Context) {
     }
 
     companion object {
+        private val MEDIA_EXTENSIONS = setOf(
+            "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "heic", "heif", "raw", "svg",
+            "mp4", "mkv", "mov", "avi", "webm", "3gp", "m4v",
+            "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "wma"
+        )
+        private val CODE_EXTENSIONS = setOf(
+            "kt", "kts", "java", "py", "cs", "rs", "html", "htm", "css", "scss", "js", "jsx",
+            "ts", "tsx", "json", "xml", "yaml", "yml", "gradle", "sh", "bat", "ps1", "toml",
+            "ini", "sql", "c", "cpp", "cc", "h", "hpp", "go", "php", "rb", "swift", "dart",
+            "pro", "properties", "gitignore", "env"
+        )
+        private val DOCUMENT_EXTENSIONS = setOf(
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "markdown",
+            "csv", "rtf", "odt", "ods", "odp", "epub", "log"
+        )
+        private val ARCHIVE_APK_EXTENSIONS = setOf(
+            "apk", "apks", "xapk", "aab", "zip", "rar", "7z", "tar", "gz", "bz2", "xz",
+            "obb", "iso", "jar"
+        )
+
+        fun classifyCategory(name: String, mimeType: String = ""): StorageCategoryType {
+            val ext = FormatUtils.fileExtension(name)
+            return when {
+                ext in ARCHIVE_APK_EXTENSIONS -> StorageCategoryType.ARCHIVES_APK
+                mimeType.startsWith("image/") || mimeType.startsWith("video/") ||
+                    mimeType.startsWith("audio/") || ext in MEDIA_EXTENSIONS ->
+                    StorageCategoryType.MEDIA
+                ext in CODE_EXTENSIONS -> StorageCategoryType.CODE
+                mimeType == "application/pdf" || mimeType.startsWith("text/") ||
+                    ext in DOCUMENT_EXTENSIONS -> StorageCategoryType.DOCUMENTS
+                else -> StorageCategoryType.OTHER
+            }
+        }
+
+        fun buildAnalysisFromItems(
+            scope: StorageAnalysisScope,
+            scopeLabel: String,
+            totalCapacityBytes: Long,
+            freeBytes: Long,
+            items: List<Triple<String, Long, String>>,
+            folderCount: Int
+        ): DeviceStorageAnalysis {
+            val counts = mutableMapOf<StorageCategoryType, Int>()
+            val bytes = mutableMapOf<StorageCategoryType, Long>()
+            var scanned = 0L
+            for ((name, size, mime) in items) {
+                val safeSize = size.coerceAtLeast(0L)
+                val cat = classifyCategory(name, mime)
+                counts[cat] = (counts[cat] ?: 0) + 1
+                bytes[cat] = (bytes[cat] ?: 0L) + safeSize
+                scanned += safeSize
+            }
+            val categories = StorageCategoryType.entries.mapNotNull { cat ->
+                val count = counts[cat] ?: 0
+                val catBytes = bytes[cat] ?: 0L
+                if (count > 0 || catBytes > 0L) StorageCategoryBreakdown(cat, count, catBytes) else null
+            }.sortedByDescending { it.totalBytes }
+            return DeviceStorageAnalysis(
+                scope = scope,
+                scopeLabel = scopeLabel,
+                totalCapacityBytes = totalCapacityBytes,
+                freeBytes = freeBytes,
+                usedBytes = (totalCapacityBytes - freeBytes).coerceAtLeast(0L),
+                scannedFilesBytes = scanned,
+                totalScannedFiles = items.size,
+                totalScannedFolders = folderCount,
+                categories = categories
+            )
+        }
+
         private val BINARY_EXTENSIONS = setOf(
             "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "heic",
             "mp4", "mkv", "mov", "avi", "webm",

@@ -94,6 +94,37 @@ data class PushSuccessResult(
     val totalBytes: Long
 )
 
+data class RepoLanguageStat(
+    val language: String,
+    val bytes: Long,
+    val percentage: Float
+)
+
+data class RepoExtensionStat(
+    val extension: String,
+    val fileCount: Int,
+    val totalBytes: Long
+)
+
+data class RepoFileRank(
+    val path: String,
+    val sizeBytes: Long
+)
+
+data class RepoStatisticsResult(
+    val repoFullName: String,
+    val branch: String,
+    val totalStorageBytes: Long,
+    val totalTreeFileBytes: Long,
+    val fileCount: Int,
+    val folderCount: Int,
+    val primaryLanguage: String,
+    val languages: List<RepoLanguageStat>,
+    val extensionStats: List<RepoExtensionStat>,
+    val largestFiles: List<RepoFileRank>,
+    val isTreeTruncated: Boolean
+)
+
 class GitHubPushRepository(
     private val api: GitHubApiService,
     private val safManager: SafFileManager,
@@ -133,6 +164,34 @@ class GitHubPushRepository(
                 if (batch.size < 100) break
             }
             all.distinctBy { it.id }
+        }
+    }
+
+    suspend fun createRepositoryDirectly(
+        rawName: String,
+        description: String,
+        isPrivate: Boolean,
+        autoInit: Boolean,
+        gitignoreTemplate: String? = null
+    ): Result<GitHubRepo> {
+        return runCatching {
+            val cleanName = FormatUtils.sanitizeRepoName(rawName)
+            if (!FormatUtils.isValidRepoName(cleanName)) {
+                error("Nama repositori tidak sah. Gunakan huruf, nombor, '-', '_' atau '.'.")
+            }
+            val response = api.createRepo(
+                CreateRepoRequest(
+                    name = cleanName,
+                    description = description.trim().ifEmpty { null },
+                    private = isPrivate,
+                    autoInit = autoInit,
+                    gitignoreTemplate = gitignoreTemplate?.trim()?.ifEmpty { null }
+                )
+            )
+            if (!response.isSuccessful) {
+                error(GitHubClient.parseErrorMessage(response))
+            }
+            response.body() ?: error("GitHub tidak memulangkan data repositori baharu.")
         }
     }
 
@@ -676,8 +735,11 @@ class GitHubPushRepository(
         repo: String,
         item: GitHubContentItem,
         branch: String,
+        repoUrl: String = "https://github.com/$owner/$repo",
+        isPrivate: Boolean = false,
         commitMessage: String = "Delete ${item.path} via File Z Manager"
     ): Result<Unit> {
+        val repoFullName = "$owner/$repo"
         return runCatching {
             val response = api.deleteFileContent(
                 owner = owner,
@@ -692,6 +754,68 @@ class GitHubPushRepository(
             if (!response.isSuccessful) {
                 error(GitHubClient.parseErrorMessage(response))
             }
+            val commitSha = response.body()?.commit?.sha.orEmpty()
+            val historyId = dao.insertPushHistory(
+                PushHistoryEntity(
+                    repoFullName = repoFullName,
+                    repoUrl = repoUrl,
+                    branch = branch,
+                    commitSha = commitSha,
+                    commitMessage = commitMessage,
+                    isNewRepo = false,
+                    isPrivate = isPrivate,
+                    fileCount = 1,
+                    totalBytes = item.size,
+                    skippedCount = 0,
+                    sourceFolderName = item.path,
+                    status = "SUCCESS",
+                    actionType = PushHistoryEntity.ACTION_DELETE_FILE
+                )
+            )
+            dao.insertPushFileLogs(
+                listOf(
+                    PushFileLogEntity(
+                        historyId = historyId,
+                        relativePath = item.path,
+                        sizeBytes = item.size,
+                        blobSha = item.sha,
+                        status = "SUCCESS",
+                        detailMessage = "Dipadam daripada GitHub"
+                    )
+                )
+            )
+        }.onFailure { err ->
+            val msg = err.localizedMessage ?: "Gagal memadam fail."
+            val historyId = dao.insertPushHistory(
+                PushHistoryEntity(
+                    repoFullName = repoFullName,
+                    repoUrl = repoUrl,
+                    branch = branch,
+                    commitSha = "",
+                    commitMessage = commitMessage,
+                    isNewRepo = false,
+                    isPrivate = isPrivate,
+                    fileCount = 0,
+                    totalBytes = item.size,
+                    skippedCount = 0,
+                    sourceFolderName = item.path,
+                    status = "FAILED",
+                    errorMessage = msg,
+                    actionType = PushHistoryEntity.ACTION_DELETE_FILE
+                )
+            )
+            dao.insertPushFileLogs(
+                listOf(
+                    PushFileLogEntity(
+                        historyId = historyId,
+                        relativePath = item.path,
+                        sizeBytes = item.size,
+                        blobSha = item.sha,
+                        status = "FAILED",
+                        detailMessage = msg
+                    )
+                )
+            )
         }
     }
 
@@ -700,8 +824,14 @@ class GitHubPushRepository(
         repo: String,
         folderPath: String,
         branch: String,
+        repoUrl: String = "https://github.com/$owner/$repo",
+        isPrivate: Boolean = false,
         commitMessage: String = "Delete folder $folderPath via File Z Manager"
     ): Result<Int> {
+        val repoFullName = "$owner/$repo"
+        val deletedLogs = mutableListOf<PushFileLogEntity>()
+        var deletedBytes = 0L
+        var finalCommitSha = ""
         return runCatching {
             val cleanPrefix = folderPath.trim('/')
             if (cleanPrefix.isEmpty()) error("Laluan folder tidak sah.")
@@ -727,6 +857,18 @@ class GitHubPushRepository(
             val removedCount = targetBlobs.size
             if (removedCount == 0) {
                 error("Tiada fail ditemui dalam folder '$cleanPrefix'.")
+            }
+
+            deletedBytes = targetBlobs.sumOf { it.size ?: 0L }
+            targetBlobs.forEach { blob ->
+                deletedLogs += PushFileLogEntity(
+                    historyId = 0L,
+                    relativePath = blob.path,
+                    sizeBytes = blob.size ?: 0L,
+                    blobSha = blob.sha,
+                    status = "SUCCESS",
+                    detailMessage = "Dipadam daripada folder '$cleanPrefix'"
+                )
             }
 
             val remainingEntries = fullTree.tree
@@ -760,42 +902,83 @@ class GitHubPushRepository(
                     if (!delResp.isSuccessful) {
                         error(GitHubClient.parseErrorMessage(delResp))
                     }
+                    delResp.body()?.commit?.sha?.let { finalCommitSha = it }
                 }
-                return@runCatching removedCount
+            } else {
+                val newTreeResp = api.createTree(
+                    owner = owner,
+                    repo = repo,
+                    body = CreateTreeRequest(
+                        baseTree = null,
+                        tree = remainingEntries
+                    )
+                )
+                if (!newTreeResp.isSuccessful) error(GitHubClient.parseErrorMessage(newTreeResp))
+                val newTreeSha = newTreeResp.body()?.sha ?: error("Gagal membina tree baharu.")
+
+                val newCommitResp = api.createCommit(
+                    owner = owner,
+                    repo = repo,
+                    body = CreateCommitRequest(
+                        message = commitMessage,
+                        tree = newTreeSha,
+                        parents = listOf(baseCommitSha)
+                    )
+                )
+                if (!newCommitResp.isSuccessful) error(GitHubClient.parseErrorMessage(newCommitResp))
+                finalCommitSha = newCommitResp.body()?.sha ?: error("Gagal mencipta commit pemadaman.")
+
+                val updateRef = api.updateBranchRef(
+                    owner = owner,
+                    repo = repo,
+                    branch = encodeBranchPath(branch),
+                    body = UpdateRefRequest(sha = finalCommitSha, force = false)
+                )
+                if (!updateRef.isSuccessful) error(GitHubClient.parseErrorMessage(updateRef))
             }
 
-            val newTreeResp = api.createTree(
-                owner = owner,
-                repo = repo,
-                body = CreateTreeRequest(
-                    baseTree = null,
-                    tree = remainingEntries
+            val historyId = dao.insertPushHistory(
+                PushHistoryEntity(
+                    repoFullName = repoFullName,
+                    repoUrl = repoUrl,
+                    branch = branch,
+                    commitSha = finalCommitSha,
+                    commitMessage = commitMessage,
+                    isNewRepo = false,
+                    isPrivate = isPrivate,
+                    fileCount = removedCount,
+                    totalBytes = deletedBytes,
+                    skippedCount = 0,
+                    sourceFolderName = cleanPrefix,
+                    status = "SUCCESS",
+                    actionType = PushHistoryEntity.ACTION_DELETE_FOLDER
                 )
             )
-            if (!newTreeResp.isSuccessful) error(GitHubClient.parseErrorMessage(newTreeResp))
-            val newTreeSha = newTreeResp.body()?.sha ?: error("Gagal membina tree baharu.")
-
-            val newCommitResp = api.createCommit(
-                owner = owner,
-                repo = repo,
-                body = CreateCommitRequest(
-                    message = commitMessage,
-                    tree = newTreeSha,
-                    parents = listOf(baseCommitSha)
-                )
-            )
-            if (!newCommitResp.isSuccessful) error(GitHubClient.parseErrorMessage(newCommitResp))
-            val newCommitSha = newCommitResp.body()?.sha ?: error("Gagal mencipta commit pemadaman.")
-
-            val updateRef = api.updateBranchRef(
-                owner = owner,
-                repo = repo,
-                branch = encodeBranchPath(branch),
-                body = UpdateRefRequest(sha = newCommitSha, force = false)
-            )
-            if (!updateRef.isSuccessful) error(GitHubClient.parseErrorMessage(updateRef))
+            if (deletedLogs.isNotEmpty()) {
+                dao.insertPushFileLogs(deletedLogs.map { it.copy(historyId = historyId) })
+            }
 
             removedCount
+        }.onFailure { err ->
+            val msg = err.localizedMessage ?: "Gagal memadam folder."
+            dao.insertPushHistory(
+                PushHistoryEntity(
+                    repoFullName = repoFullName,
+                    repoUrl = repoUrl,
+                    branch = branch,
+                    commitSha = "",
+                    commitMessage = commitMessage,
+                    isNewRepo = false,
+                    isPrivate = isPrivate,
+                    fileCount = 0,
+                    totalBytes = deletedBytes,
+                    skippedCount = 0,
+                    sourceFolderName = folderPath.trim('/'),
+                    status = "FAILED",
+                    errorMessage = msg,
+                    actionType = PushHistoryEntity.ACTION_DELETE_FOLDER
+                )
+            )
         }
     }
 
@@ -824,7 +1007,103 @@ class GitHubPushRepository(
         }
     }
 
-    suspend fun deleteRemoteRepository(owner: String, repo: String): Result<Unit> {
+    suspend fun fetchRepoStatistics(
+        repo: GitHubRepo,
+        branch: String
+    ): Result<RepoStatisticsResult> {
+        return runCatching {
+            val owner = repo.owner.login
+            val repoName = repo.name
+            val targetBranch = branch.ifBlank { repo.defaultBranch.ifBlank { "main" } }
+
+            val langMap: Map<String, Long> = runCatching {
+                val langResp = api.getRepoLanguages(owner, repoName)
+                if (langResp.isSuccessful) langResp.body().orEmpty() else emptyMap()
+            }.getOrDefault(emptyMap())
+
+            val totalLangBytes = langMap.values.sum().coerceAtLeast(1L)
+            val languages = langMap.entries
+                .sortedByDescending { it.value }
+                .map { (lang, bytes) ->
+                    RepoLanguageStat(
+                        language = lang,
+                        bytes = bytes,
+                        percentage = (bytes.toFloat() / totalLangBytes.toFloat()) * 100f
+                    )
+                }
+
+            val refResp = api.getBranchRef(owner, repoName, encodeBranchPath(targetBranch))
+            if (refResp.code() == 409 || refResp.code() == 404) {
+                return@runCatching RepoStatisticsResult(
+                    repoFullName = repo.fullName,
+                    branch = targetBranch,
+                    totalStorageBytes = repo.size * 1024L,
+                    totalTreeFileBytes = 0L,
+                    fileCount = 0,
+                    folderCount = 0,
+                    primaryLanguage = languages.firstOrNull()?.language ?: "Tiada",
+                    languages = languages,
+                    extensionStats = emptyList(),
+                    largestFiles = emptyList(),
+                    isTreeTruncated = false
+                )
+            }
+            if (!refResp.isSuccessful) error(GitHubClient.parseErrorMessage(refResp))
+            val commitSha = refResp.body()?.refObject?.sha ?: error("SHA branch tidak ditemui.")
+
+            val commitResp = api.getCommit(owner, repoName, commitSha)
+            if (!commitResp.isSuccessful) error(GitHubClient.parseErrorMessage(commitResp))
+            val treeSha = commitResp.body()?.tree?.sha ?: error("Tree SHA tidak ditemui.")
+
+            val treeResp = api.getTreeRecursive(owner, repoName, treeSha, recursive = 1)
+            if (!treeResp.isSuccessful) error(GitHubClient.parseErrorMessage(treeResp))
+            val tree = treeResp.body() ?: error("Struktur repositori kosong.")
+
+            val blobs = tree.tree.filter { it.type == "blob" }
+            val folders = tree.tree.count { it.type == "tree" }
+            val treeBytes = blobs.sumOf { it.size ?: 0L }
+            val storageBytes = maxOf(repo.size * 1024L, treeBytes)
+
+            val extStats = blobs
+                .groupBy { entry ->
+                    val name = entry.path.substringAfterLast('/')
+                    val ext = FormatUtils.fileExtension(name)
+                    if (ext.isBlank()) "lain" else ".$ext"
+                }
+                .map { (ext, items) ->
+                    RepoExtensionStat(
+                        extension = ext,
+                        fileCount = items.size,
+                        totalBytes = items.sumOf { it.size ?: 0L }
+                    )
+                }
+                .sortedWith(compareByDescending<RepoExtensionStat> { it.totalBytes }.thenByDescending { it.fileCount })
+                .take(8)
+
+            val largest = blobs
+                .sortedByDescending { it.size ?: 0L }
+                .take(5)
+                .map { RepoFileRank(path = it.path, sizeBytes = it.size ?: 0L) }
+
+            RepoStatisticsResult(
+                repoFullName = repo.fullName,
+                branch = targetBranch,
+                totalStorageBytes = storageBytes,
+                totalTreeFileBytes = treeBytes,
+                fileCount = blobs.size,
+                folderCount = folders,
+                primaryLanguage = languages.firstOrNull()?.language ?: "Tiada",
+                languages = languages,
+                extensionStats = extStats,
+                largestFiles = largest,
+                isTreeTruncated = tree.truncated
+            )
+        }
+    }
+
+    suspend fun deleteRemoteRepository(repoObj: GitHubRepo): Result<Unit> {
+        val owner = repoObj.owner.login
+        val repo = repoObj.name
         return runCatching {
             val response = api.deleteRepo(owner, repo)
             if (!response.isSuccessful) {
@@ -833,6 +1112,44 @@ class GitHubPushRepository(
                 }
                 error(GitHubClient.parseErrorMessage(response))
             }
+            dao.insertPushHistory(
+                PushHistoryEntity(
+                    repoFullName = repoObj.fullName,
+                    repoUrl = repoObj.htmlUrl,
+                    branch = repoObj.defaultBranch,
+                    commitSha = "",
+                    commitMessage = "Padam repositori ${repoObj.fullName} melalui File Z Manager",
+                    isNewRepo = false,
+                    isPrivate = repoObj.private,
+                    fileCount = 1,
+                    totalBytes = repoObj.size * 1024L,
+                    skippedCount = 0,
+                    sourceFolderName = repoObj.fullName,
+                    status = "SUCCESS",
+                    actionType = PushHistoryEntity.ACTION_DELETE_REPO
+                )
+            )
+            Unit
+        }.onFailure { err ->
+            val msg = err.localizedMessage ?: "Gagal memadam repositori."
+            dao.insertPushHistory(
+                PushHistoryEntity(
+                    repoFullName = repoObj.fullName,
+                    repoUrl = repoObj.htmlUrl,
+                    branch = repoObj.defaultBranch,
+                    commitSha = "",
+                    commitMessage = "Gagal padam repositori ${repoObj.fullName}",
+                    isNewRepo = false,
+                    isPrivate = repoObj.private,
+                    fileCount = 0,
+                    totalBytes = repoObj.size * 1024L,
+                    skippedCount = 0,
+                    sourceFolderName = repoObj.fullName,
+                    status = "FAILED",
+                    errorMessage = msg,
+                    actionType = PushHistoryEntity.ACTION_DELETE_REPO
+                )
+            )
         }
     }
 

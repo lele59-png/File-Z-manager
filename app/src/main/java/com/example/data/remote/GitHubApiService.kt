@@ -149,6 +149,12 @@ interface GitHubApiService {
         @Query("per_page") perPage: Int = 40
     ): Response<List<GitHubCommitListItem>>
 
+    @GET("repos/{owner}/{repo}/languages")
+    suspend fun getRepoLanguages(
+        @Path("owner") owner: String,
+        @Path("repo") repo: String
+    ): Response<Map<String, Long>>
+
     @DELETE("repos/{owner}/{repo}")
     suspend fun deleteRepo(
         @Path("owner") owner: String,

@@ -38,7 +38,9 @@ data class CreateRepoRequest(
     val name: String,
     val description: String? = null,
     val private: Boolean = false,
-    @Json(name = "auto_init") val autoInit: Boolean = true
+    @Json(name = "auto_init") val autoInit: Boolean = true,
+    @Json(name = "gitignore_template") val gitignoreTemplate: String? = null,
+    @Json(name = "license_template") val licenseTemplate: String? = null
 )
 
 @JsonClass(generateAdapter = true)

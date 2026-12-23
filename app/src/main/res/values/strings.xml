@@ -20,4 +20,8 @@
     <string name="cd_preview">Pratonton fail</string>
     <string name="cd_rename">Tukar nama</string>
     <string name="cd_close">Tutup</string>
+    <string name="cd_export_logs">Eksport log aktiviti ke fail teks</string>
+    <string name="cd_repo_stats">Paparan statistik repositori</string>
+    <string name="cd_share_item">Kongsi fail atau folder</string>
+    <string name="cd_storage_analysis">Analisis ruang storan peranti</string>
 </resources>

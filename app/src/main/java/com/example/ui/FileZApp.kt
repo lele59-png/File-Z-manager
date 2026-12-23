@@ -25,11 +25,13 @@ import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -47,24 +49,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.local.PushHistoryEntity
 import com.example.ui.components.FileZBrandMark
 import com.example.ui.screens.AccountScreen
 import com.example.ui.screens.FilesScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.PushScreen
+import com.example.ui.screens.ShareScreen
 import com.example.ui.screens.SimulatorScreen
+import com.example.utils.LogExporter
 import kotlinx.coroutines.launch
 
 @Composable
@@ -74,11 +82,13 @@ fun FileZApp(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val savedFolders by viewModel.savedFolders.collectAsStateWithLifecycle()
     val pushHistory by viewModel.pushHistory.collectAsStateWithLifecycle()
+    val shareHistory by viewModel.shareHistory.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    var pendingExportEntry by remember { mutableStateOf<PushHistoryEntity?>(null) }
 
     // Automatically re-check storage permission and refresh phone storage when user returns from Settings
     DisposableEffect(lifecycleOwner) {
@@ -97,6 +107,16 @@ fun FileZApp(
         }
     }
 
+    LaunchedEffect(Unit) {
+        viewModel.shareIntentEvents.collect { chooserIntent ->
+            runCatching {
+                context.startActivity(chooserIntent)
+            }.onFailure {
+                snackbarHostState.showSnackbar("Tiada aplikasi penerima ditemui untuk berkongsi item ini.")
+            }
+        }
+    }
+
     val openFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -111,6 +131,31 @@ fun FileZApp(
         if (uris.isNotEmpty()) {
             viewModel.onStandaloneFilesPicked(uris)
         }
+    }
+
+    val sharePickFilesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addPickedFilesToShare(uris)
+        }
+    }
+
+    val sharePickFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.addPickedFolderToShare(uri)
+        }
+    }
+
+    val exportLogLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportLogsToUri(uri, pendingExportEntry)
+        }
+        pendingExportEntry = null
     }
 
     val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
@@ -184,10 +229,19 @@ fun FileZApp(
                                     TabIconWithBadge(
                                         tab = tab,
                                         selected = selected,
-                                        stagedCount = uiState.stagedFiles.size
+                                        stagedCount = uiState.stagedFiles.size,
+                                        shareCount = uiState.shareQueue.size
                                     )
                                 },
-                                label = { Text(tab.label, maxLines = 1) },
+                                label = {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 modifier = Modifier.testTag("nav_${tab.name.lowercase()}")
                             )
                         }
@@ -222,10 +276,19 @@ fun FileZApp(
                                     TabIconWithBadge(
                                         tab = tab,
                                         selected = selected,
-                                        stagedCount = uiState.stagedFiles.size
+                                        stagedCount = uiState.stagedFiles.size,
+                                        shareCount = uiState.shareQueue.size
                                     )
                                 },
-                                label = { Text(tab.label, maxLines = 1) },
+                                label = {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 modifier = Modifier.testTag("rail_${tab.name.lowercase()}")
                             )
                         }
@@ -288,6 +351,11 @@ fun FileZApp(
                                 onSimulateCurrentFolder = viewModel::simulateCurrentBrowserFolder,
                                 onClosePreview = viewModel::closePreview,
                                 onStageAndPush = viewModel::stageAndGoToPush,
+                                onStageAndShare = viewModel::stageSelectionToShare,
+                                onShareLocalNode = viewModel::addLocalNodeToShare,
+                                onShareSafNode = viewModel::addSafNodeToShare,
+                                onSelectStorageScope = viewModel::setStorageAnalysisScope,
+                                onRefreshStorageAnalysis = { viewModel.refreshStorageAnalysis() },
                                 onToggleDarkMode = viewModel::toggleDarkMode
                             )
 
@@ -300,6 +368,33 @@ fun FileZApp(
                                 onScanCurrentFolder = viewModel::simulateCurrentBrowserFolder,
                                 onPickProjectFile = viewModel::selectProjectFileForSimulation,
                                 onLiveConsoleLog = viewModel::appendSimLiveConsoleLog
+                            )
+
+                            AppTab.SHARE -> ShareScreen(
+                                uiState = uiState,
+                                shareHistory = shareHistory,
+                                onPickFilesToShare = { sharePickFilesLauncher.launch(arrayOf("*/*")) },
+                                onPickFolderToShare = { sharePickFolderLauncher.launch(null) },
+                                onGoToStorageBrowser = { viewModel.selectTab(AppTab.FILES) },
+                                onImportStagedToShare = viewModel::importStagedFilesToShare,
+                                onRemoveShareItem = viewModel::removeShareQueueItem,
+                                onClearShareQueue = viewModel::clearShareQueue,
+                                onShareSingleItem = viewModel::shareSingleItem,
+                                onShareAllQueue = viewModel::shareAllQueue,
+                                onToggleWebShare = viewModel::toggleWebShareServer,
+                                onEnsureQrWebShare = viewModel::ensureQrWebShareStarted,
+                                onCopyUrl = copyToClipboard,
+                                onOpenUrl = openExternalUrl,
+                                onReshareHistory = viewModel::reshareFromHistory,
+                                onDeleteShareHistory = viewModel::deleteShareHistory,
+                                onClearShareHistory = viewModel::clearShareHistory,
+                                onSetWifiDirectBand = viewModel::setWifiDirectBand,
+                                onSetWifiDirectCloseRange = viewModel::setWifiDirectCloseRange,
+                                onScanWifiDirectPeers = viewModel::scanWifiDirectPeers,
+                                onSelectWifiDirectPeer = viewModel::selectWifiDirectPeer,
+                                onStartWifiDirectSim = viewModel::startWifiDirectSimulation,
+                                onTogglePauseWifiDirectSim = viewModel::togglePauseWifiDirectSimulation,
+                                onResetWifiDirectSim = viewModel::resetWifiDirectSimulation
                             )
 
                             AppTab.PUSH -> PushScreen(
@@ -345,7 +440,16 @@ fun FileZApp(
                                 onOpenRepoCommits = viewModel::openRepoCommitHistory,
                                 onOpenFileCommits = viewModel::openFileCommitHistory,
                                 onCloseCommits = viewModel::closeCommitHistory,
-                                onRefreshCommits = viewModel::refreshCommitHistory
+                                onRefreshCommits = viewModel::refreshCommitHistory,
+                                onOpenRepoStats = viewModel::openRepoStats,
+                                onCloseRepoStats = viewModel::closeRepoStats,
+                                onRefreshRepoStats = viewModel::refreshRepoStats,
+                                onDirectRepoNameChange = viewModel::updateDirectRepoName,
+                                onDirectRepoDescChange = viewModel::updateDirectRepoDescription,
+                                onDirectRepoPrivateChange = viewModel::updateDirectRepoPrivate,
+                                onDirectRepoAutoInitChange = viewModel::updateDirectRepoAutoInit,
+                                onDirectRepoGitignoreChange = viewModel::updateDirectRepoGitignore,
+                                onCreateRepoDirectly = viewModel::createGitHubRepoDirectly
                             )
 
                             AppTab.HISTORY -> HistoryScreen(
@@ -357,6 +461,15 @@ fun FileZApp(
                                 onCloseInspect = viewModel::closeHistoryFileLogs,
                                 onOpenUrl = openExternalUrl,
                                 onCopyUrl = copyToClipboard,
+                                onExportAllLogs = {
+                                    pendingExportEntry = null
+                                    exportLogLauncher.launch(LogExporter.defaultExportFileName())
+                                },
+                                onExportEntryLogs = { entry ->
+                                    pendingExportEntry = entry
+                                    val prefix = "FileZ_${entry.repoFullName.replace('/', '_')}"
+                                    exportLogLauncher.launch(LogExporter.defaultExportFileName(prefix))
+                                },
                                 onDeleteItem = viewModel::deleteHistoryItem,
                                 onClearAll = viewModel::clearAllHistory
                             )
@@ -372,6 +485,14 @@ fun FileZApp(
                                 onToggleExcludeBuild = viewModel::updateExcludeBuild,
                                 onToggleExcludeNodeModules = viewModel::updateExcludeNodeModules,
                                 onToggleIncludeHidden = viewModel::updateIncludeHidden,
+                                onDirectRepoNameChange = viewModel::updateDirectRepoName,
+                                onDirectRepoDescChange = viewModel::updateDirectRepoDescription,
+                                onDirectRepoPrivateChange = viewModel::updateDirectRepoPrivate,
+                                onDirectRepoAutoInitChange = viewModel::updateDirectRepoAutoInit,
+                                onDirectRepoGitignoreChange = viewModel::updateDirectRepoGitignore,
+                                onCreateRepoDirectly = viewModel::createGitHubRepoDirectly,
+                                onOpenCreatedRepo = viewModel::openDirectCreatedRepo,
+                                onCopyUrl = copyToClipboard,
                                 onOpenUrl = openExternalUrl
                             )
                         }
@@ -386,23 +507,30 @@ fun FileZApp(
 private fun TabIconWithBadge(
     tab: AppTab,
     selected: Boolean,
-    stagedCount: Int
+    stagedCount: Int,
+    shareCount: Int
 ) {
     val icon = when (tab) {
         AppTab.FILES -> if (selected) Icons.Rounded.FolderOpen else Icons.Outlined.FolderOpen
         AppTab.SIMULATOR -> if (selected) Icons.Rounded.Terminal else Icons.Outlined.Terminal
+        AppTab.SHARE -> if (selected) Icons.Rounded.Share else Icons.Outlined.Share
         AppTab.PUSH -> if (selected) Icons.Rounded.CloudUpload else Icons.Outlined.CloudUpload
         AppTab.HISTORY -> if (selected) Icons.Rounded.History else Icons.Outlined.History
         AppTab.ACCOUNT -> if (selected) Icons.Rounded.Settings else Icons.Outlined.Settings
     }
-    if (tab == AppTab.PUSH && stagedCount > 0) {
+    val badgeCount = when (tab) {
+        AppTab.PUSH -> stagedCount
+        AppTab.SHARE -> shareCount
+        else -> 0
+    }
+    if (badgeCount > 0) {
         BadgedBox(
             badge = {
                 Badge(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
                 ) {
-                    Text(if (stagedCount > 99) "99+" else stagedCount.toString())
+                    Text(if (badgeCount > 99) "99+" else badgeCount.toString())
                 }
             }
         ) {

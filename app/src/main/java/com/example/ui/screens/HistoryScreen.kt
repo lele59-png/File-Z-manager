@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.ListAlt
 import androidx.compose.material.icons.rounded.Lock
@@ -65,6 +66,7 @@ import com.example.ui.components.FileTypeBadge
 import com.example.ui.components.MonoBadge
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.utils.FormatUtils
+import com.example.utils.LogExporter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,21 +79,26 @@ fun HistoryScreen(
     onCloseInspect: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onCopyUrl: (String) -> Unit,
+    onExportAllLogs: () -> Unit,
+    onExportEntryLogs: (PushHistoryEntity) -> Unit,
     onDeleteItem: (Long) -> Unit,
     onClearAll: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var confirmClear by remember { mutableStateOf(false) }
-    // 0 = Semua, 1 = Berjaya, 2 = Gagal
+    // 0 = Semua, 1 = Muat Naik, 2 = Padam, 3 = Gagal
     var filterTab by remember { mutableIntStateOf(0) }
 
     val successCount = remember(history) { history.count { it.status == "SUCCESS" } }
-    val totalFilesPushed = remember(history) { history.filter { it.status == "SUCCESS" }.sumOf { it.fileCount } }
+    val uploadCount = remember(history) { history.count { it.actionType == PushHistoryEntity.ACTION_UPLOAD } }
+    val deleteCount = remember(history) { history.count { it.actionType != PushHistoryEntity.ACTION_UPLOAD } }
+    val failedCount = remember(history) { history.count { it.status != "SUCCESS" } }
 
     val filteredHistory = remember(history, filterTab) {
         when (filterTab) {
-            1 -> history.filter { it.status == "SUCCESS" }
-            2 -> history.filter { it.status != "SUCCESS" }
+            1 -> history.filter { it.actionType == PushHistoryEntity.ACTION_UPLOAD }
+            2 -> history.filter { it.actionType != PushHistoryEntity.ACTION_UPLOAD }
+            3 -> history.filter { it.status != "SUCCESS" }
             else -> history
         }
     }
@@ -109,12 +116,28 @@ fun HistoryScreen(
                     style = MaterialTheme.typography.headlineMedium
                 )
                 Text(
-                    text = "Sejarah push GitHub & status kejayaan setiap fail",
+                    text = "Sejarah muat naik, padam fail & eksport laporan .txt",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             if (history.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = onExportAllLogs,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("export_all_logs_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FileDownload,
+                        contentDescription = stringResource(R.string.cd_export_logs),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Eksport .txt", style = MaterialTheme.typography.labelSmall)
+                }
+                Spacer(modifier = Modifier.width(4.dp))
                 IconButton(
                     onClick = { confirmClear = true },
                     modifier = Modifier.testTag("clear_history_button")
@@ -170,7 +193,7 @@ fun HistoryScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         StatCard(
-                            label = "Jumlah Push",
+                            label = "Jumlah Log",
                             value = history.size.toString(),
                             modifier = Modifier.weight(1f)
                         )
@@ -181,8 +204,8 @@ fun HistoryScreen(
                             modifier = Modifier.weight(1f)
                         )
                         StatCard(
-                            label = "Fail Dihantar",
-                            value = totalFilesPushed.toString(),
+                            label = "Padam / Push",
+                            value = "$deleteCount / $uploadCount",
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -190,7 +213,7 @@ fun HistoryScreen(
 
                 // Filter Chips
                 item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
                             selected = filterTab == 0,
                             onClick = { filterTab = 0 },
@@ -199,13 +222,20 @@ fun HistoryScreen(
                         FilterChip(
                             selected = filterTab == 1,
                             onClick = { filterTab = 1 },
-                            label = { Text("Berjaya ($successCount)", style = MaterialTheme.typography.labelSmall) }
+                            label = { Text("Muat Naik ($uploadCount)", style = MaterialTheme.typography.labelSmall) }
                         )
                         FilterChip(
                             selected = filterTab == 2,
                             onClick = { filterTab = 2 },
-                            label = { Text("Gagal (${history.size - successCount})", style = MaterialTheme.typography.labelSmall) }
+                            label = { Text("Padam ($deleteCount)", style = MaterialTheme.typography.labelSmall) }
                         )
+                        if (failedCount > 0) {
+                            FilterChip(
+                                selected = filterTab == 3,
+                                onClick = { filterTab = 3 },
+                                label = { Text("Gagal ($failedCount)", style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
                     }
                 }
 
@@ -215,6 +245,7 @@ fun HistoryScreen(
                         onInspectFiles = { onInspectHistory(entry) },
                         onOpenUrl = { if (entry.repoUrl.isNotBlank()) onOpenUrl(entry.repoUrl) },
                         onCopyUrl = { if (entry.repoUrl.isNotBlank()) onCopyUrl(entry.repoUrl) },
+                        onExportEntry = { onExportEntryLogs(entry) },
                         onDelete = { onDeleteItem(entry.id) }
                     )
                 }
@@ -233,6 +264,7 @@ fun HistoryScreen(
                 entry = entry,
                 logs = selectedFileLogs,
                 isLoading = isLoadingFileLogs,
+                onExportTxt = { onExportEntryLogs(entry) },
                 onClose = onCloseInspect
             )
         }
@@ -299,9 +331,11 @@ private fun HistoryEntryCard(
     onInspectFiles: () -> Unit,
     onOpenUrl: () -> Unit,
     onCopyUrl: () -> Unit,
+    onExportEntry: () -> Unit,
     onDelete: () -> Unit
 ) {
     val isSuccess = entry.status == "SUCCESS"
+    val isDeleteAction = entry.actionType != PushHistoryEntity.ACTION_UPLOAD
     Surface(
         onClick = onInspectFiles,
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -336,6 +370,16 @@ private fun HistoryEntryCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                IconButton(
+                    onClick = onExportEntry,
+                    modifier = Modifier.testTag("export_entry_log_button_${entry.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FileDownload,
+                        contentDescription = stringResource(R.string.cd_export_logs),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
                 IconButton(onClick = onDelete) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
@@ -349,7 +393,22 @@ private fun HistoryEntryCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                MonoBadge(text = entry.branch)
+                MonoBadge(
+                    text = LogExporter.formatActionLabel(entry.actionType),
+                    containerColor = if (isDeleteAction) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
+                    contentColor = if (isDeleteAction) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    }
+                )
+                if (entry.branch.isNotBlank()) {
+                    MonoBadge(text = entry.branch)
+                }
                 if (entry.commitSha.isNotBlank()) {
                     MonoBadge(text = entry.commitSha.take(7))
                 }
@@ -433,6 +492,7 @@ private fun PerFileLogSheet(
     entry: PushHistoryEntity,
     logs: List<PushFileLogEntity>,
     isLoading: Boolean,
+    onExportTxt: () -> Unit,
     onClose: () -> Unit
 ) {
     // 0 = Semua, 1 = Berjaya, 2 = Dilangkau, 3 = Gagal
@@ -466,12 +526,27 @@ private fun PerFileLogSheet(
                     style = MaterialTheme.typography.titleLarge
                 )
                 Text(
-                    text = "${entry.repoFullName} · branch: ${entry.branch}",
+                    text = "${entry.repoFullName} · ${LogExporter.formatActionLabel(entry.actionType)}",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            OutlinedButton(
+                onClick = onExportTxt,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("export_single_log_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FileDownload,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Eksport .txt", style = MaterialTheme.typography.labelSmall)
             }
             IconButton(onClick = onClose) {
                 Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_close))

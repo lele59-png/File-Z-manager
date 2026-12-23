@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderSpecial
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -95,6 +97,7 @@ import com.example.data.files.FileSortOption
 import com.example.data.files.LocalFileNode
 import com.example.data.files.SafNode
 import com.example.data.files.StagedFile
+import com.example.data.files.StorageAnalysisScope
 import com.example.data.local.SavedFolderEntity
 import com.example.data.simulator.CodeSimulatorEngine
 import com.example.ui.BrowserSource
@@ -103,6 +106,7 @@ import com.example.ui.PreviewTarget
 import com.example.ui.components.FileTypeBadge
 import com.example.ui.components.FileZBrandMark
 import com.example.ui.components.MonoBadge
+import com.example.ui.components.StorageAnalysisCard
 import com.example.ui.theme.ConsoleBackground
 import com.example.ui.theme.ConsoleBorder
 import com.example.ui.theme.ConsoleText
@@ -157,6 +161,11 @@ fun FilesScreen(
     onSimulateCurrentFolder: () -> Unit,
     onClosePreview: () -> Unit,
     onStageAndPush: () -> Unit,
+    onStageAndShare: () -> Unit,
+    onShareLocalNode: (LocalFileNode) -> Unit,
+    onShareSafNode: (SafNode) -> Unit,
+    onSelectStorageScope: (StorageAnalysisScope) -> Unit,
+    onRefreshStorageAnalysis: () -> Unit,
     onToggleDarkMode: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -165,6 +174,7 @@ fun FilesScreen(
     var renameTarget by remember { mutableStateOf<RenameTarget?>(null) }
     var deleteTarget by remember { mutableStateOf<DeleteTarget?>(null) }
     var showSearch by remember { mutableStateOf(false) }
+    var showStorageChart by remember { mutableStateOf(true) }
 
     val isLocalMode = uiState.browserSource == BrowserSource.LOCAL_STORAGE
     val activeBreadcrumbs: List<BreadcrumbItem> = if (isLocalMode) uiState.localBreadcrumbs else uiState.breadcrumbs
@@ -192,6 +202,7 @@ fun FilesScreen(
     Box(modifier = modifier.fillMaxSize()) {
         if (showPermissionPrompt) {
             StoragePermissionHome(
+                uiState = uiState,
                 isDarkMode = uiState.isDarkMode,
                 savedFolders = savedFolders,
                 standaloneFiles = uiState.standaloneFiles,
@@ -201,6 +212,7 @@ fun FilesScreen(
                 onOpenSavedFolder = onOpenSavedFolder,
                 onRemoveSavedFolder = onRemoveSavedFolder,
                 onRemoveStandaloneFile = onRemoveStandaloneFile,
+                onRefreshStorageAnalysis = onRefreshStorageAnalysis,
                 onProceedToPush = onStageAndPush,
                 onToggleDarkMode = onToggleDarkMode
             )
@@ -264,6 +276,20 @@ fun FilesScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.SelectAll,
                                     contentDescription = stringResource(R.string.cd_select_all)
+                                )
+                            }
+                            IconButton(
+                                onClick = { showStorageChart = !showStorageChart },
+                                modifier = Modifier.testTag("files_storage_analysis_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DonutLarge,
+                                    contentDescription = stringResource(R.string.cd_storage_analysis),
+                                    tint = if (showStorageChart) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
                                 )
                             }
                             IconButton(
@@ -535,6 +561,21 @@ fun FilesScreen(
                             .weight(1f)
                             .testTag("storage_file_list")
                     ) {
+                        if (showStorageChart) {
+                            item(key = "storage_analysis_donut_card") {
+                                StorageAnalysisCard(
+                                    analysis = uiState.storageAnalysis,
+                                    fallbackStats = uiState.storageStats,
+                                    selectedScope = uiState.storageAnalysisScope,
+                                    isAnalyzing = uiState.isAnalyzingStorage,
+                                    allowScopeSwitch = isLocalMode && uiState.hasStoragePermission,
+                                    onSelectScope = onSelectStorageScope,
+                                    onRefresh = onRefreshStorageAnalysis,
+                                    modifier = Modifier.padding(bottom = 4.dp)
+                                )
+                            }
+                        }
+
                         if (isLocalMode) {
                             items(visibleLocalNodes, key = { it.path }) { node ->
                                 FileNodeCard(
@@ -553,6 +594,7 @@ fun FilesScreen(
                                     onSimulate = if (node.isDirectory || CodeSimulatorEngine.isSupportedFile(node.name)) {
                                         { onSimulateLocalNode(node) }
                                     } else null,
+                                    onShare = { onShareLocalNode(node) },
                                     onRename = { renameTarget = RenameTarget.Local(node) },
                                     onDelete = { deleteTarget = DeleteTarget.Local(node) }
                                 )
@@ -575,6 +617,7 @@ fun FilesScreen(
                                     onSimulate = if (node.isDirectory || CodeSimulatorEngine.isSupportedFile(node.name)) {
                                         { onSimulateSafNode(node) }
                                     } else null,
+                                    onShare = { onShareSafNode(node) },
                                     onRename = { renameTarget = RenameTarget.Saf(node) },
                                     onDelete = { deleteTarget = DeleteTarget.Saf(node) }
                                 )
@@ -635,21 +678,41 @@ fun FilesScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        OutlinedButton(
+                            onClick = onStageAndShare,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("stage_and_share_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = stringResource(R.string.cd_share_item),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Kongsi")
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
                         Button(
                             onClick = onStageAndPush,
                             enabled = !uiState.isStagingFiles,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.testTag("stage_and_push_button")
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("stage_and_push_button")
                         ) {
                             Text(
-                                text = if (selectedCount > 0) "Push Pilihan" else "Push Folder"
+                                text = if (selectedCount > 0) "Push" else "Push Folder"
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
@@ -765,6 +828,7 @@ fun FilesScreen(
 
 @Composable
 private fun StoragePermissionHome(
+    uiState: FileZUiState,
     isDarkMode: Boolean,
     savedFolders: List<SavedFolderEntity>,
     standaloneFiles: List<StagedFile>,
@@ -774,6 +838,7 @@ private fun StoragePermissionHome(
     onOpenSavedFolder: (SavedFolderEntity) -> Unit,
     onRemoveSavedFolder: (String) -> Unit,
     onRemoveStandaloneFile: (StagedFile) -> Unit,
+    onRefreshStorageAnalysis: () -> Unit,
     onProceedToPush: () -> Unit,
     onToggleDarkMode: () -> Unit
 ) {
@@ -894,6 +959,20 @@ private fun StoragePermissionHome(
             }
         }
 
+        if (uiState.storageStats.totalBytes > 0L || uiState.storageAnalysis != null) {
+            item {
+                StorageAnalysisCard(
+                    analysis = uiState.storageAnalysis,
+                    fallbackStats = uiState.storageStats,
+                    selectedScope = uiState.storageAnalysisScope,
+                    isAnalyzing = uiState.isAnalyzingStorage,
+                    allowScopeSwitch = false,
+                    onSelectScope = {},
+                    onRefresh = onRefreshStorageAnalysis
+                )
+            }
+        }
+
         if (standaloneFiles.isNotEmpty()) {
             item {
                 Row(
@@ -1008,6 +1087,7 @@ private fun FileNodeCard(
     onToggleSelect: () -> Unit,
     onPreview: () -> Unit,
     onSimulate: (() -> Unit)?,
+    onShare: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1095,6 +1175,14 @@ private fun FileNodeCard(
                             }
                         )
                     }
+                    DropdownMenuItem(
+                        text = { Text("Kongsi (ShareMe)") },
+                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onShare()
+                        }
+                    )
                     DropdownMenuItem(
                         text = { Text(if (isSelected) "Nyahpilih" else "Pilih untuk Push") },
                         leadingIcon = {

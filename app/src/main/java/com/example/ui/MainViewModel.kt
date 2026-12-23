@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.files.BreadcrumbItem
+import com.example.data.files.DeviceStorageAnalysis
 import com.example.data.files.FilePreviewResult
 import com.example.data.files.FileSortOption
 import com.example.data.files.IgnoreRules
@@ -15,12 +16,23 @@ import com.example.data.files.QuickStorageFolder
 import com.example.data.files.SafFileManager
 import com.example.data.files.SafNode
 import com.example.data.files.StagedFile
+import com.example.data.files.StorageAnalysisScope
 import com.example.data.files.StorageStats
 import com.example.data.local.AppDatabase
 import com.example.data.local.PushFileLogEntity
 import com.example.data.local.PushHistoryEntity
 import com.example.data.local.SavedFolderEntity
 import com.example.data.local.SecureTokenStore
+import com.example.data.local.ShareHistoryEntity
+import com.example.data.share.LocalWebShareServer
+import com.example.data.share.SharePackageHelper
+import com.example.data.share.ShareQueueItem
+import com.example.data.share.WebShareServerState
+import com.example.data.share.WifiDirectBand
+import com.example.data.share.WifiDirectItemProgress
+import com.example.data.share.WifiDirectPeer
+import com.example.data.share.WifiDirectSimState
+import com.example.data.share.WifiDirectTransferPhase
 import com.example.data.remote.GitHubClient
 import com.example.data.remote.GitHubCommitListItem
 import com.example.data.remote.GitHubContentItem
@@ -33,12 +45,14 @@ import com.example.data.repository.PushProgressSnapshot
 import com.example.data.repository.PushRequestConfig
 import com.example.data.repository.PushStage
 import com.example.data.repository.PushSuccessResult
+import com.example.data.repository.RepoStatisticsResult
 import com.example.data.simulator.CodeSimulatorEngine
 import com.example.data.simulator.FolderSimulationSummary
 import com.example.data.simulator.SimLanguage
 import com.example.data.simulator.SimRunResult
 import com.example.data.simulator.SimulatedProjectFile
 import com.example.utils.FormatUtils
+import com.example.utils.LogExporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
@@ -57,6 +71,7 @@ import java.io.File
 enum class AppTab(val label: String) {
     FILES("Fail"),
     SIMULATOR("Simulasi"),
+    SHARE("Kongsi"),
     PUSH("Push"),
     HISTORY("Log"),
     ACCOUNT("Tetapan")
@@ -92,6 +107,9 @@ data class FileZUiState(
     // Direct Phone Storage Explorer (/storage/emulated/0)
     val hasStoragePermission: Boolean = false,
     val storageStats: StorageStats = StorageStats(0L, 0L),
+    val storageAnalysis: DeviceStorageAnalysis? = null,
+    val storageAnalysisScope: StorageAnalysisScope = StorageAnalysisScope.DEVICE,
+    val isAnalyzingStorage: Boolean = false,
     val quickFolders: List<QuickStorageFolder> = emptyList(),
     val localCurrentDirPath: String = "",
     val localBreadcrumbs: List<BreadcrumbItem> = emptyList(),
@@ -135,6 +153,16 @@ data class FileZUiState(
     val remotePrefix: String = "",
     val commitMessage: String = "Initial commit via File Z Manager",
 
+    // Direct Repo Creator Module (Account / Repo Explorer)
+    val directRepoName: String = "",
+    val directRepoDescription: String = "",
+    val directRepoPrivate: Boolean = false,
+    val directRepoAutoInit: Boolean = true,
+    val directRepoGitignore: String? = null,
+    val isCreatingDirectRepo: Boolean = false,
+    val directRepoError: String? = null,
+    val lastCreatedDirectRepo: GitHubRepo? = null,
+
     // Push execution state
     val isPushing: Boolean = false,
     val pushProgress: PushProgressSnapshot = PushProgressSnapshot(PushStage.IDLE, 0f, 0, 0, ""),
@@ -165,6 +193,13 @@ data class FileZUiState(
     val isLoadingCommitHistory: Boolean = false,
     val commitHistoryError: String? = null,
 
+    // GitHub Repository Statistics
+    val statsRepo: GitHubRepo? = null,
+    val statsBranch: String = "main",
+    val repoStatsResult: RepoStatisticsResult? = null,
+    val isLoadingRepoStats: Boolean = false,
+    val repoStatsError: String? = null,
+
     // Activity Log per-file inspection
     val selectedHistoryForLogs: PushHistoryEntity? = null,
     val selectedHistoryFileLogs: List<PushFileLogEntity> = emptyList(),
@@ -179,7 +214,14 @@ data class FileZUiState(
     val simRunResult: SimRunResult? = null,
     val simFolderSummary: FolderSimulationSummary? = null,
     val simIsScanningFolder: Boolean = false,
-    val simLiveConsoleLogs: List<String> = emptyList()
+    val simLiveConsoleLogs: List<String> = emptyList(),
+
+    // ShareMe-style Reshare Queue, QR WebShare & Wi-Fi Direct Simulation
+    val shareQueue: List<ShareQueueItem> = emptyList(),
+    val isPreparingShare: Boolean = false,
+    val shareProgressMessage: String = "",
+    val webShareState: WebShareServerState = WebShareServerState(),
+    val wifiDirectSim: WifiDirectSimState = WifiDirectSimState()
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -192,6 +234,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val apiService = GitHubClient.createService { tokenStore.getToken() }
     private val repository = GitHubPushRepository(apiService, safManager, dao)
+    private val sharePackageHelper = SharePackageHelper(application, safManager)
+    private val webShareServer = LocalWebShareServer(
+        context = application,
+        packageHelper = sharePackageHelper,
+        itemsProvider = { _uiState.value.shareQueue },
+        onTransferLogged = { log ->
+            _uiState.update { state ->
+                val updated = (listOf(log) + state.webShareState.transferLogs).take(50)
+                state.copy(webShareState = state.webShareState.copy(transferLogs = updated))
+            }
+        }
+    )
 
     private val _uiState = MutableStateFlow(
         FileZUiState(
@@ -215,11 +269,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val pushHistory: StateFlow<List<PushHistoryEntity>> = dao.observePushHistory()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val shareHistory: StateFlow<List<ShareHistoryEntity>> = dao.observeShareHistory()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _toastEvents = MutableSharedFlow<String>()
     val toastEvents = _toastEvents.asSharedFlow()
 
+    private val _shareIntentEvents = MutableSharedFlow<Intent>()
+    val shareIntentEvents = _shareIntentEvents.asSharedFlow()
+
     private var pushJob: Job? = null
     private var stagingJob: Job? = null
+    private var wifiDirectSimJob: Job? = null
+    private var storageAnalysisJob: Job? = null
 
     init {
         val existingToken = tokenStore.getToken()
@@ -269,6 +331,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (granted && (!wasGranted || _uiState.value.localNodes.isEmpty())) {
             val dir = File(_uiState.value.localCurrentDirPath.ifBlank { rootPath })
             loadLocalDirectory(if (dir.exists() && dir.isDirectory) dir else File(rootPath))
+        }
+        if (granted && _uiState.value.storageAnalysis == null) {
+            refreshStorageAnalysis()
+        }
+    }
+
+    fun setStorageAnalysisScope(scope: StorageAnalysisScope) {
+        _uiState.update { it.copy(storageAnalysisScope = scope) }
+        refreshStorageAnalysis(scope)
+    }
+
+    fun refreshStorageAnalysis(scope: StorageAnalysisScope = _uiState.value.storageAnalysisScope) {
+        storageAnalysisJob?.cancel()
+        storageAnalysisJob = viewModelScope.launch {
+            val state = _uiState.value
+            val stats = localStorageManager.getStorageStats()
+            _uiState.update { it.copy(isAnalyzingStorage = true, storageStats = stats) }
+
+            val result: DeviceStorageAnalysis = when {
+                state.browserSource == BrowserSource.SAF_TREE && state.currentTreeUri != null -> {
+                    val items = state.currentNodes.filterNot { it.isDirectory }.map {
+                        Triple(it.name, it.sizeBytes, it.mimeType)
+                    }
+                    val dirCount = state.currentNodes.count { it.isDirectory }
+                    LocalStorageManager.buildAnalysisFromItems(
+                        scope = StorageAnalysisScope.CURRENT_FOLDER,
+                        scopeLabel = state.currentTreeName.ifBlank { "Folder SAF" },
+                        totalCapacityBytes = stats.totalBytes,
+                        freeBytes = stats.freeBytes,
+                        items = items,
+                        folderCount = dirCount
+                    )
+                }
+                !state.hasStoragePermission -> {
+                    val items = state.stagedFiles.map { Triple(it.name, it.sizeBytes, it.mimeType) }
+                    LocalStorageManager.buildAnalysisFromItems(
+                        scope = scope,
+                        scopeLabel = "Storan Peranti",
+                        totalCapacityBytes = stats.totalBytes,
+                        freeBytes = stats.freeBytes,
+                        items = items,
+                        folderCount = 0
+                    )
+                }
+                scope == StorageAnalysisScope.CURRENT_FOLDER -> {
+                    val currentDir = File(
+                        state.localCurrentDirPath.ifBlank { localStorageManager.getStorageRoot().absolutePath }
+                    )
+                    localStorageManager.analyzeStorage(
+                        rootDir = currentDir,
+                        scope = StorageAnalysisScope.CURRENT_FOLDER,
+                        scopeLabel = currentDir.name.ifBlank { "Folder Semasa" },
+                        maxFiles = 12_000,
+                        maxDurationMs = 1_800L
+                    )
+                }
+                else -> {
+                    localStorageManager.analyzeStorage(
+                        rootDir = localStorageManager.getStorageRoot(),
+                        scope = StorageAnalysisScope.DEVICE,
+                        scopeLabel = "Storan Peranti Android",
+                        maxFiles = 20_000,
+                        maxDurationMs = 2_500L
+                    )
+                }
+            }
+
+            _uiState.update {
+                it.copy(
+                    isAnalyzingStorage = false,
+                    storageAnalysis = result,
+                    storageStats = stats
+                )
+            }
         }
     }
 
@@ -351,6 +487,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     localNodes = nodes
                 )
             }
+            if (_uiState.value.storageAnalysisScope == StorageAnalysisScope.CURRENT_FOLDER || _uiState.value.storageAnalysis == null) {
+                refreshStorageAnalysis()
+            }
         }
     }
 
@@ -423,7 +562,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 commitHistoryRepo = null,
                 commitHistoryPath = null,
                 commitHistoryItems = emptyList(),
-                commitHistoryError = null
+                commitHistoryError = null,
+                statsRepo = null,
+                repoStatsResult = null,
+                repoStatsError = null
             )
         }
         emitToast("Token diputuskan dari peranti.")
@@ -453,6 +595,96 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 emitToast(err.localizedMessage ?: "Gagal memuat repositori.")
             }
         }
+    }
+
+    // ---- Direct GitHub Repository Creation (Public / Private) ----
+
+    fun updateDirectRepoName(value: String) {
+        _uiState.update { it.copy(directRepoName = value, directRepoError = null) }
+    }
+
+    fun updateDirectRepoDescription(value: String) {
+        _uiState.update { it.copy(directRepoDescription = value) }
+    }
+
+    fun updateDirectRepoPrivate(isPrivate: Boolean) {
+        _uiState.update { it.copy(directRepoPrivate = isPrivate) }
+    }
+
+    fun updateDirectRepoAutoInit(autoInit: Boolean) {
+        _uiState.update { it.copy(directRepoAutoInit = autoInit) }
+    }
+
+    fun updateDirectRepoGitignore(template: String?) {
+        _uiState.update { it.copy(directRepoGitignore = template) }
+    }
+
+    fun clearDirectRepoBanner() {
+        _uiState.update { it.copy(lastCreatedDirectRepo = null, directRepoError = null) }
+    }
+
+    fun createGitHubRepoDirectly() {
+        val state = _uiState.value
+        if (state.account == null) {
+            _uiState.update { it.copy(directRepoError = "Sila sahkan token GitHub anda terlebih dahulu.") }
+            return
+        }
+        val cleanName = FormatUtils.sanitizeRepoName(state.directRepoName)
+        if (!FormatUtils.isValidRepoName(cleanName)) {
+            _uiState.update {
+                it.copy(directRepoError = "Nama repositori tidak sah. Gunakan huruf, nombor, '-', '_' atau '.'.")
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isCreatingDirectRepo = true,
+                    directRepoError = null,
+                    lastCreatedDirectRepo = null
+                )
+            }
+            repository.createRepositoryDirectly(
+                rawName = state.directRepoName,
+                description = state.directRepoDescription,
+                isPrivate = state.directRepoPrivate,
+                autoInit = state.directRepoAutoInit,
+                gitignoreTemplate = state.directRepoGitignore
+            ).onSuccess { created ->
+                _uiState.update { cur ->
+                    val merged = (listOf(created) + cur.userRepos).distinctBy { it.id }
+                    cur.copy(
+                        isCreatingDirectRepo = false,
+                        userRepos = merged,
+                        selectedExistingRepo = created,
+                        directRepoName = "",
+                        directRepoDescription = "",
+                        directRepoError = null,
+                        lastCreatedDirectRepo = created
+                    )
+                }
+                val vis = if (created.private) "Peribadi" else "Awam"
+                emitToast("Repositori $vis '${created.name}' berjaya dicipta!")
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatingDirectRepo = false,
+                        directRepoError = err.localizedMessage ?: "Gagal mencipta repositori."
+                    )
+                }
+            }
+        }
+    }
+
+    fun openDirectCreatedRepo(repo: GitHubRepo) {
+        _uiState.update {
+            it.copy(
+                activeTab = AppTab.PUSH,
+                pushSubTab = 1
+            )
+        }
+        openRemoteRepo(repo)
     }
 
     // ---- SAF Folder & File Manager ----
@@ -856,6 +1088,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             localStorageManager.deleteFileOrDir(node.file)
                 .onSuccess {
+                    val historyId = dao.insertPushHistory(
+                        PushHistoryEntity(
+                            repoFullName = "Storan Telefon",
+                            repoUrl = "",
+                            branch = if (node.isDirectory) "Folder" else "Fail",
+                            commitSha = "",
+                            commitMessage = "Padam ${if (node.isDirectory) "folder" else "fail"} tempatan '${node.name}'",
+                            isNewRepo = false,
+                            isPrivate = false,
+                            fileCount = 1,
+                            totalBytes = node.sizeBytes,
+                            skippedCount = 0,
+                            sourceFolderName = node.path,
+                            status = "SUCCESS",
+                            actionType = PushHistoryEntity.ACTION_DELETE_LOCAL
+                        )
+                    )
+                    dao.insertPushFileLogs(
+                        listOf(
+                            PushFileLogEntity(
+                                historyId = historyId,
+                                relativePath = node.path,
+                                sizeBytes = node.sizeBytes,
+                                status = "SUCCESS",
+                                detailMessage = "Dipadam daripada storan telefon"
+                            )
+                        )
+                    )
                     emitToast("'${node.name}' dipadam.")
                     _uiState.update { it.copy(selectedLocalPaths = it.selectedLocalPaths - node.path) }
                     refreshCurrentDirectory()
@@ -881,6 +1141,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             safManager.deleteNode(node)
                 .onSuccess {
+                    val historyId = dao.insertPushHistory(
+                        PushHistoryEntity(
+                            repoFullName = _uiState.value.currentTreeName.ifBlank { "Folder SAF" },
+                            repoUrl = "",
+                            branch = if (node.isDirectory) "Folder" else "Fail",
+                            commitSha = "",
+                            commitMessage = "Padam ${if (node.isDirectory) "folder" else "fail"} SAF '${node.name}'",
+                            isNewRepo = false,
+                            isPrivate = false,
+                            fileCount = 1,
+                            totalBytes = node.sizeBytes,
+                            skippedCount = 0,
+                            sourceFolderName = node.relativePath,
+                            status = "SUCCESS",
+                            actionType = PushHistoryEntity.ACTION_DELETE_LOCAL
+                        )
+                    )
+                    dao.insertPushFileLogs(
+                        listOf(
+                            PushFileLogEntity(
+                                historyId = historyId,
+                                relativePath = node.relativePath,
+                                sizeBytes = node.sizeBytes,
+                                status = "SUCCESS",
+                                detailMessage = "Dipadam melalui File Z Manager"
+                            )
+                        )
+                    )
                     emitToast("'${node.name}' dipadam.")
                     _uiState.update { it.copy(selectedNodeIds = it.selectedNodeIds - node.documentId) }
                     refreshCurrentDirectory()
@@ -1344,7 +1632,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val branch = state.browsingBranch
         viewModelScope.launch {
             _uiState.update { it.copy(isMutatingRemote = true, remoteError = null) }
-            repository.deleteRemoteFile(repo.owner.login, repo.name, item, branch)
+            repository.deleteRemoteFile(
+                owner = repo.owner.login,
+                repo = repo.name,
+                item = item,
+                branch = branch,
+                repoUrl = repo.htmlUrl,
+                isPrivate = repo.private
+            )
                 .onSuccess {
                     _uiState.update {
                         it.copy(
@@ -1370,7 +1665,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val branch = state.browsingBranch
         viewModelScope.launch {
             _uiState.update { it.copy(isMutatingRemote = true, remoteError = null) }
-            repository.deleteRemoteFolderAtomic(repo.owner.login, repo.name, item.path, branch)
+            repository.deleteRemoteFolderAtomic(
+                owner = repo.owner.login,
+                repo = repo.name,
+                folderPath = item.path,
+                branch = branch,
+                repoUrl = repo.htmlUrl,
+                isPrivate = repo.private
+            )
                 .onSuccess { count ->
                     _uiState.update { it.copy(isMutatingRemote = false) }
                     emitToast("Folder '${item.name}' ($count fail) berjaya dipadam.")
@@ -1387,7 +1689,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteRemoteRepo(repo: GitHubRepo) {
         viewModelScope.launch {
             _uiState.update { it.copy(isMutatingRemote = true, remoteError = null) }
-            repository.deleteRemoteRepository(repo.owner.login, repo.name)
+            repository.deleteRemoteRepository(repo)
                 .onSuccess {
                     _uiState.update { state ->
                         val remaining = state.userRepos.filterNot { it.id == repo.id }
@@ -1408,6 +1710,91 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val msg = err.localizedMessage ?: "Gagal memadam repositori."
                     _uiState.update { it.copy(isMutatingRemote = false, remoteError = msg) }
                     emitToast(msg)
+                }
+        }
+    }
+
+    fun exportLogsToUri(uri: Uri, singleEntry: PushHistoryEntity? = null) {
+        viewModelScope.launch {
+            val writeResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val reportText = if (singleEntry != null) {
+                        val fileLogs = dao.getFileLogsForHistory(singleEntry.id)
+                        LogExporter.buildSingleEntryReport(singleEntry, fileLogs)
+                    } else {
+                        val allHistory = pushHistory.value
+                        val groupedLogs = dao.getAllFileLogs().groupBy { it.historyId }
+                        LogExporter.buildFullReport(allHistory, groupedLogs)
+                    }
+                    val stream = getApplication<Application>().contentResolver.openOutputStream(uri)
+                        ?: error("Tidak dapat menulis fail teks pada lokasi dipilih.")
+                    stream.use { out ->
+                        out.write(reportText.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                }
+            }
+            writeResult.onSuccess {
+                emitToast("Log aktiviti berjaya dieksport sebagai fail .txt!")
+            }.onFailure { err ->
+                emitToast(err.localizedMessage ?: "Gagal mengeksport log aktiviti.")
+            }
+        }
+    }
+
+    fun openRepoStats(repo: GitHubRepo, branch: String = repo.defaultBranch.ifBlank { "main" }) {
+        loadRepoStats(repo, branch.ifBlank { "main" })
+    }
+
+    fun closeRepoStats() {
+        _uiState.update {
+            it.copy(
+                statsRepo = null,
+                repoStatsResult = null,
+                isLoadingRepoStats = false,
+                repoStatsError = null
+            )
+        }
+    }
+
+    fun refreshRepoStats() {
+        val state = _uiState.value
+        val repo = state.statsRepo ?: return
+        loadRepoStats(repo, state.statsBranch)
+    }
+
+    private fun loadRepoStats(repo: GitHubRepo, branch: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    statsRepo = repo,
+                    statsBranch = branch,
+                    repoStatsResult = null,
+                    isLoadingRepoStats = true,
+                    repoStatsError = null
+                )
+            }
+            repository.fetchRepoStatistics(repo, branch)
+                .onSuccess { stats ->
+                    if (_uiState.value.statsRepo?.id == repo.id) {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingRepoStats = false,
+                                repoStatsResult = stats,
+                                repoStatsError = null
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    if (_uiState.value.statsRepo?.id == repo.id) {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingRepoStats = false,
+                                repoStatsError = err.localizedMessage ?: "Gagal memuatkan statistik repositori."
+                            )
+                        }
+                    }
                 }
         }
     }
@@ -1754,7 +2141,608 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sortOption = _uiState.value.sortOption
             )
             _uiState.update { it.copy(isLoadingDir = false, currentNodes = nodes) }
+            refreshStorageAnalysis(StorageAnalysisScope.CURRENT_FOLDER)
         }
+    }
+
+    // ---- ShareMe-style Reshare & Local WebShare ----
+
+    fun addPickedFilesToShare(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val inspected = withContext(Dispatchers.IO) {
+                uris.mapNotNull { safManager.inspectStandaloneUri(it) }
+            }
+            if (inspected.isEmpty()) {
+                emitToast("Gagal membaca fail yang dipilih.")
+                return@launch
+            }
+            val newItems = inspected.map { sf ->
+                ShareQueueItem(
+                    id = sf.uri.toString(),
+                    name = sf.name,
+                    pathOrUri = sf.uri.toString(),
+                    isDirectory = false,
+                    isSaf = true,
+                    safTreeUri = null,
+                    sizeBytes = sf.sizeBytes,
+                    itemCount = 1,
+                    mimeType = sf.mimeType
+                )
+            }
+            mergeItemsIntoShareQueue(newItems)
+            emitToast("${newItems.size} fail ditambah ke senarai kongsi.")
+        }
+    }
+
+    fun addPickedFolderToShare(treeUri: Uri) {
+        safManager.takePersistablePermission(treeUri)
+        viewModelScope.launch {
+            val name = safManager.getTreeDisplayName(treeUri)
+            val rootDocId = runCatching { safManager.getRootDocumentId(treeUri) }.getOrNull()
+            if (rootDocId == null) {
+                emitToast("Folder tidak sah atau tidak dapat diakses.")
+                return@launch
+            }
+            val children = safManager.listChildren(treeUri, rootDocId, "", FileSortOption.NAME)
+            val rootDocUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+            val item = ShareQueueItem(
+                id = treeUri.toString(),
+                name = name,
+                pathOrUri = rootDocUri.toString(),
+                isDirectory = true,
+                isSaf = true,
+                safTreeUri = treeUri.toString(),
+                sizeBytes = children.filterNot { it.isDirectory }.sumOf { it.sizeBytes },
+                itemCount = children.size,
+                mimeType = android.provider.DocumentsContract.Document.MIME_TYPE_DIR
+            )
+            mergeItemsIntoShareQueue(listOf(item))
+            emitToast("Folder '$name' ditambah ke senarai kongsi.")
+        }
+    }
+
+    fun addLocalNodeToShare(node: LocalFileNode) {
+        val item = ShareQueueItem(
+            id = node.path,
+            name = node.name,
+            pathOrUri = node.path,
+            isDirectory = node.isDirectory,
+            isSaf = false,
+            safTreeUri = null,
+            sizeBytes = node.sizeBytes,
+            itemCount = if (node.isDirectory) node.childCount else 1,
+            mimeType = ShareQueueItem.guessMimeType(node.name, node.isDirectory)
+        )
+        mergeItemsIntoShareQueue(listOf(item), openShareTab = true)
+        emitToast("'${node.name}' sedia dikongsi.")
+    }
+
+    fun addSafNodeToShare(node: SafNode) {
+        val treeUriStr = _uiState.value.currentTreeUri?.toString()
+        val item = ShareQueueItem(
+            id = node.uri.toString(),
+            name = node.name,
+            pathOrUri = node.uri.toString(),
+            isDirectory = node.isDirectory,
+            isSaf = true,
+            safTreeUri = treeUriStr,
+            sizeBytes = node.sizeBytes,
+            itemCount = 1,
+            mimeType = if (node.isDirectory) {
+                android.provider.DocumentsContract.Document.MIME_TYPE_DIR
+            } else {
+                node.mimeType.ifBlank { ShareQueueItem.guessMimeType(node.name, false) }
+            }
+        )
+        mergeItemsIntoShareQueue(listOf(item), openShareTab = true)
+        emitToast("'${node.name}' sedia dikongsi.")
+    }
+
+    fun stageSelectionToShare() {
+        val state = _uiState.value
+        val added = mutableListOf<ShareQueueItem>()
+        when (state.browserSource) {
+            BrowserSource.LOCAL_STORAGE -> {
+                val selected = state.localNodes.filter { it.path in state.selectedLocalPaths }
+                if (selected.isNotEmpty()) {
+                    selected.forEach { node ->
+                        added += ShareQueueItem(
+                            id = node.path,
+                            name = node.name,
+                            pathOrUri = node.path,
+                            isDirectory = node.isDirectory,
+                            isSaf = false,
+                            safTreeUri = null,
+                            sizeBytes = node.sizeBytes,
+                            itemCount = if (node.isDirectory) node.childCount else 1,
+                            mimeType = ShareQueueItem.guessMimeType(node.name, node.isDirectory)
+                        )
+                    }
+                } else {
+                    val dir = File(state.localCurrentDirPath.ifBlank { localStorageManager.getStorageRoot().absolutePath })
+                    if (dir.exists() && dir.isDirectory) {
+                        added += ShareQueueItem(
+                            id = dir.absolutePath,
+                            name = dir.name.ifBlank { "Storan" },
+                            pathOrUri = dir.absolutePath,
+                            isDirectory = true,
+                            isSaf = false,
+                            safTreeUri = null,
+                            sizeBytes = 0L,
+                            itemCount = state.localNodes.size,
+                            mimeType = "inode/directory"
+                        )
+                    }
+                }
+            }
+            BrowserSource.SAF_TREE -> {
+                val treeUriStr = state.currentTreeUri?.toString()
+                val selected = state.currentNodes.filter { it.documentId in state.selectedNodeIds }
+                if (selected.isNotEmpty()) {
+                    selected.forEach { node ->
+                        added += ShareQueueItem(
+                            id = node.uri.toString(),
+                            name = node.name,
+                            pathOrUri = node.uri.toString(),
+                            isDirectory = node.isDirectory,
+                            isSaf = true,
+                            safTreeUri = treeUriStr,
+                            sizeBytes = node.sizeBytes,
+                            itemCount = 1,
+                            mimeType = node.mimeType.ifBlank { ShareQueueItem.guessMimeType(node.name, node.isDirectory) }
+                        )
+                    }
+                } else if (state.currentTreeUri != null) {
+                    val name = state.currentTreeName.ifBlank { "Folder" }
+                    added += ShareQueueItem(
+                        id = state.currentTreeUri.toString(),
+                        name = name,
+                        pathOrUri = state.currentTreeUri.toString(),
+                        isDirectory = true,
+                        isSaf = true,
+                        safTreeUri = state.currentTreeUri.toString(),
+                        sizeBytes = 0L,
+                        itemCount = state.currentNodes.size,
+                        mimeType = "inode/directory"
+                    )
+                }
+            }
+        }
+        if (added.isEmpty() && state.standaloneFiles.isNotEmpty()) {
+            added += state.standaloneFiles.map { sf ->
+                ShareQueueItem(
+                    id = sf.uri.toString(),
+                    name = sf.name,
+                    pathOrUri = sf.uri.toString(),
+                    isDirectory = false,
+                    isSaf = true,
+                    safTreeUri = null,
+                    sizeBytes = sf.sizeBytes,
+                    itemCount = 1,
+                    mimeType = sf.mimeType
+                )
+            }
+        }
+        if (added.isEmpty()) {
+            _uiState.update { it.copy(activeTab = AppTab.SHARE) }
+            emitToast("Pilih fail atau folder untuk dikongsi.")
+            return
+        }
+        mergeItemsIntoShareQueue(added, openShareTab = true)
+        emitToast("${added.size} item dimasukkan ke halaman Kongsi.")
+    }
+
+    fun importStagedFilesToShare() {
+        val staged = _uiState.value.stagedFiles
+        if (staged.isEmpty()) return
+        val items = staged.map { sf ->
+            ShareQueueItem(
+                id = sf.uri.toString(),
+                name = sf.name,
+                pathOrUri = sf.uri.toString(),
+                isDirectory = false,
+                isSaf = sf.uri.scheme != "file",
+                safTreeUri = null,
+                sizeBytes = sf.sizeBytes,
+                itemCount = 1,
+                mimeType = sf.mimeType
+            )
+        }
+        mergeItemsIntoShareQueue(items)
+        emitToast("${items.size} fail dari senarai Push ditambah.")
+    }
+
+    private fun mergeItemsIntoShareQueue(
+        newItems: List<ShareQueueItem>,
+        openShareTab: Boolean = false
+    ) {
+        _uiState.update { state ->
+            val merged = (state.shareQueue + newItems).distinctBy { it.id }
+            state.copy(
+                shareQueue = merged,
+                activeTab = if (openShareTab) AppTab.SHARE else state.activeTab
+            )
+        }
+    }
+
+    fun removeShareQueueItem(item: ShareQueueItem) {
+        _uiState.update { state ->
+            state.copy(shareQueue = state.shareQueue.filterNot { it.id == item.id })
+        }
+    }
+
+    fun clearShareQueue() {
+        _uiState.update { it.copy(shareQueue = emptyList()) }
+    }
+
+    fun shareSingleItem(item: ShareQueueItem) {
+        launchShareItems(listOf(item), forceZip = item.isDirectory)
+    }
+
+    fun shareAllQueue(forceZip: Boolean) {
+        val items = _uiState.value.shareQueue
+        if (items.isEmpty()) {
+            emitToast("Tiada fail atau folder dalam giliran kongsi.")
+            return
+        }
+        launchShareItems(items, forceZip = forceZip)
+    }
+
+    fun reshareFromHistory(entry: ShareHistoryEntity, forceZip: Boolean) {
+        val restored = SharePackageHelper.deserializeQueue(entry.serializedItems)
+        if (restored.isEmpty()) {
+            emitToast("Rekod kongsi ini tidak mempunyai item yang boleh dipulihkan.")
+            return
+        }
+        mergeItemsIntoShareQueue(restored, openShareTab = true)
+        launchShareItems(restored, forceZip = forceZip)
+    }
+
+    private fun launchShareItems(items: List<ShareQueueItem>, forceZip: Boolean) {
+        if (_uiState.value.isPreparingShare) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isPreparingShare = true,
+                    shareProgressMessage = "Menyediakan fail & folder untuk dikongsi..."
+                )
+            }
+            val result = sharePackageHelper.buildShareIntent(
+                items = items,
+                forceZipAll = forceZip,
+                onProgress = { msg ->
+                    _uiState.update { it.copy(shareProgressMessage = msg) }
+                }
+            )
+            result.onSuccess { chooserIntent ->
+                val method = if (forceZip || items.any { it.isDirectory }) "ZIP_SHARE" else "SHARESHEET"
+                recordShareHistory(items, method)
+                _uiState.update { it.copy(isPreparingShare = false, shareProgressMessage = "") }
+                _shareIntentEvents.emit(chooserIntent)
+            }.onFailure { err ->
+                _uiState.update { it.copy(isPreparingShare = false, shareProgressMessage = "") }
+                emitToast(err.localizedMessage ?: "Gagal menyediakan pakej kongsi.")
+            }
+        }
+    }
+
+    fun toggleWebShareServer() {
+        val current = _uiState.value.webShareState
+        if (current.isRunning) {
+            webShareServer.stop()
+            _uiState.update {
+                it.copy(
+                    webShareState = current.copy(
+                        isRunning = false,
+                        url = "",
+                        allUrls = emptyList(),
+                        port = 0,
+                        error = null
+                    )
+                )
+            }
+            emitToast("Pelayan WebShare dihentikan.")
+            return
+        }
+        val items = _uiState.value.shareQueue
+        if (items.isEmpty()) {
+            emitToast("Tambah sekurang-kurangnya satu fail atau folder terlebih dahulu.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            webShareServer.start()
+                .onSuccess { (port, urls) ->
+                    recordShareHistory(items, "WEBSHARE")
+                    _uiState.update { state ->
+                        state.copy(
+                            webShareState = state.webShareState.copy(
+                                isRunning = true,
+                                url = urls.firstOrNull().orEmpty(),
+                                allUrls = urls,
+                                port = port,
+                                error = null
+                            )
+                        )
+                    }
+                    emitToast("WebShare aktif pada ${urls.firstOrNull().orEmpty()}")
+                }
+                .onFailure { err ->
+                    _uiState.update { state ->
+                        state.copy(
+                            webShareState = state.webShareState.copy(
+                                isRunning = false,
+                                error = err.localizedMessage ?: "Gagal memulakan pelayan WebShare."
+                            )
+                        )
+                    }
+                }
+        }
+    }
+
+    private suspend fun recordShareHistory(items: List<ShareQueueItem>, method: String) {
+        if (items.isEmpty()) return
+        val folderCount = items.count { it.isDirectory }
+        val totalBytes = items.sumOf { it.sizeBytes }
+        val title = when {
+            items.size == 1 -> items.first().name
+            else -> "${items.first().name} + ${items.size - 1} lagi"
+        }
+        dao.insertShareHistory(
+            ShareHistoryEntity(
+                title = title,
+                method = method,
+                itemCount = items.size,
+                folderCount = folderCount,
+                totalBytes = totalBytes,
+                serializedItems = SharePackageHelper.serializeQueue(items)
+            )
+        )
+    }
+
+    fun deleteShareHistory(id: Long) {
+        viewModelScope.launch { dao.deleteShareHistory(id) }
+    }
+
+    fun clearShareHistory() {
+        viewModelScope.launch {
+            dao.clearShareHistory()
+            emitToast("Sejarah kongsi dikosongkan.")
+        }
+    }
+
+    fun ensureQrWebShareStarted() {
+        val current = _uiState.value.webShareState
+        if (current.isRunning) return
+        if (_uiState.value.shareQueue.isEmpty()) {
+            emitToast("Tambah sekurang-kurangnya satu fail atau folder untuk menjana Kod QR.")
+            return
+        }
+        toggleWebShareServer()
+    }
+
+    // ---- Wi-Fi Direct High-Speed Short-Range Simulation ----
+
+    fun setWifiDirectBand(band: WifiDirectBand) {
+        _uiState.update { state ->
+            state.copy(wifiDirectSim = state.wifiDirectSim.copy(band = band))
+        }
+    }
+
+    fun setWifiDirectCloseRange(closeRange: Boolean) {
+        _uiState.update { state ->
+            state.copy(wifiDirectSim = state.wifiDirectSim.copy(closeRangeMode = closeRange))
+        }
+    }
+
+    fun scanWifiDirectPeers() {
+        wifiDirectSimJob?.cancel()
+        wifiDirectSimJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    wifiDirectSim = state.wifiDirectSim.copy(
+                        phase = WifiDirectTransferPhase.SCANNING,
+                        peers = emptyList(),
+                        selectedPeer = null,
+                        currentSpeedMBps = 0f
+                    )
+                )
+            }
+            kotlinx.coroutines.delay(950L)
+            val discovered = listOf(
+                WifiDirectPeer("p1", "Pixel 9 Pro (ShareMe)", "Android 15 · 5 GHz", 0.9f, -34, true),
+                WifiDirectPeer("p2", "Galaxy S25 Ultra", "Wi-Fi 6 P2P", 1.4f, -41, true),
+                WifiDirectPeer("p3", "Redmi Note 13 Pro", "Wi-Fi Direct 5G", 2.8f, -53, true)
+            )
+            _uiState.update { state ->
+                state.copy(
+                    wifiDirectSim = state.wifiDirectSim.copy(
+                        phase = WifiDirectTransferPhase.IDLE,
+                        peers = discovered,
+                        selectedPeer = discovered.first()
+                    )
+                )
+            }
+            emitToast("Simulasi: ${discovered.size} peranti Wi-Fi Direct jarak dekat ditemui.")
+        }
+    }
+
+    fun selectWifiDirectPeer(peer: WifiDirectPeer) {
+        _uiState.update { state ->
+            state.copy(wifiDirectSim = state.wifiDirectSim.copy(selectedPeer = peer))
+        }
+    }
+
+    fun startWifiDirectSimulation() {
+        val state = _uiState.value
+        val queue = state.shareQueue
+        if (queue.isEmpty()) {
+            emitToast("Tambah fail atau folder ke senarai Giliran terlebih dahulu.")
+            return
+        }
+        val peer = state.wifiDirectSim.selectedPeer ?: WifiDirectPeer(
+            "p1",
+            "Pixel 9 Pro (ShareMe)",
+            "Android 15 · 5 GHz",
+            0.9f,
+            -34,
+            true
+        )
+
+        val simItems = queue.map { item ->
+            val effectiveBytes = if (item.sizeBytes > 0L) {
+                item.sizeBytes
+            } else if (item.isDirectory) {
+                (item.itemCount.coerceAtLeast(1)) * 18L * 1024L * 1024L
+            } else {
+                12L * 1024L * 1024L
+            }
+            WifiDirectItemProgress(
+                itemId = item.id,
+                name = item.name,
+                isDirectory = item.isDirectory,
+                totalBytes = effectiveBytes,
+                transferredBytes = 0L,
+                status = "MENUNGGU"
+            )
+        }
+        val totalBytes = simItems.sumOf { it.totalBytes }.coerceAtLeast(1L)
+
+        wifiDirectSimJob?.cancel()
+        wifiDirectSimJob = viewModelScope.launch {
+            _uiState.update { s ->
+                s.copy(
+                    wifiDirectSim = s.wifiDirectSim.copy(
+                        phase = WifiDirectTransferPhase.CONNECTING,
+                        selectedPeer = peer,
+                        peers = if (s.wifiDirectSim.peers.isEmpty()) listOf(peer) else s.wifiDirectSim.peers,
+                        totalBytes = totalBytes,
+                        transferredBytes = 0L,
+                        currentSpeedMBps = 0f,
+                        peakSpeedMBps = 0f,
+                        speedHistory = emptyList(),
+                        etaSeconds = 0,
+                        elapsedMillis = 0L,
+                        itemProgress = simItems
+                    )
+                )
+            }
+            kotlinx.coroutines.delay(750L)
+            runWifiDirectTransferLoop()
+        }
+    }
+
+    fun togglePauseWifiDirectSimulation() {
+        val currentPhase = _uiState.value.wifiDirectSim.phase
+        when (currentPhase) {
+            WifiDirectTransferPhase.TRANSFERRING -> {
+                wifiDirectSimJob?.cancel()
+                _uiState.update { s ->
+                    s.copy(
+                        wifiDirectSim = s.wifiDirectSim.copy(
+                            phase = WifiDirectTransferPhase.PAUSED,
+                            currentSpeedMBps = 0f
+                        )
+                    )
+                }
+            }
+            WifiDirectTransferPhase.PAUSED -> {
+                wifiDirectSimJob?.cancel()
+                wifiDirectSimJob = viewModelScope.launch {
+                    runWifiDirectTransferLoop()
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    fun resetWifiDirectSimulation() {
+        wifiDirectSimJob?.cancel()
+        _uiState.update { s ->
+            s.copy(
+                wifiDirectSim = WifiDirectSimState(
+                    band = s.wifiDirectSim.band,
+                    closeRangeMode = s.wifiDirectSim.closeRangeMode,
+                    peers = s.wifiDirectSim.peers,
+                    selectedPeer = s.wifiDirectSim.selectedPeer
+                )
+            )
+        }
+    }
+
+    private suspend fun runWifiDirectTransferLoop() {
+        _uiState.update { s ->
+            s.copy(wifiDirectSim = s.wifiDirectSim.copy(phase = WifiDirectTransferPhase.TRANSFERRING))
+        }
+
+        val tickMs = 150L
+        var currentIndex = _uiState.value.wifiDirectSim.itemProgress.indexOfFirst { it.status != "SELESAI" }
+        if (currentIndex < 0) currentIndex = 0
+
+        while (true) {
+            val sim = _uiState.value.wifiDirectSim
+            if (sim.phase != WifiDirectTransferPhase.TRANSFERRING) break
+            val list = sim.itemProgress.toMutableList()
+            if (currentIndex >= list.size) break
+
+            val baseMin = sim.band.minMBps.toFloat()
+            val baseMax = sim.band.maxMBps.toFloat()
+            val rangeFactor = if (sim.closeRangeMode) 1.0f else 0.62f
+            val jitter = kotlin.random.Random.nextFloat() * (baseMax - baseMin)
+            val speedMBps = ((baseMin + jitter) * rangeFactor)
+
+            // Scale simulated chunk so even huge or tiny files give smooth visual progress (~3-7s per session)
+            val minVisualChunk = (sim.totalBytes / 24L).coerceAtLeast(180_000L)
+            val speedChunk = ((speedMBps * 1024f * 1024f) * (tickMs / 1000f)).toLong()
+            val stepBytes = maxOf(speedChunk, minVisualChunk)
+
+            val active = list[currentIndex]
+            val nextTransferred = (active.transferredBytes + stepBytes).coerceAtMost(active.totalBytes)
+            val done = nextTransferred >= active.totalBytes
+            list[currentIndex] = active.copy(
+                transferredBytes = nextTransferred,
+                status = if (done) "SELESAI" else "MENGHANTAR"
+            )
+            if (done) {
+                currentIndex++
+            }
+
+            val totalSent = list.sumOf { it.transferredBytes }
+            val remaining = (sim.totalBytes - totalSent).coerceAtLeast(0L)
+            val bytesPerSec = (speedMBps * 1024f * 1024f).coerceAtLeast(1f)
+            val eta = kotlin.math.ceil((remaining / bytesPerSec).toDouble()).toInt()
+            val allDone = list.all { it.status == "SELESAI" }
+
+            _uiState.update { s ->
+                val cur = s.wifiDirectSim
+                s.copy(
+                    wifiDirectSim = cur.copy(
+                        phase = if (allDone) WifiDirectTransferPhase.COMPLETED else WifiDirectTransferPhase.TRANSFERRING,
+                        transferredBytes = totalSent,
+                        currentSpeedMBps = if (allDone) 0f else speedMBps,
+                        peakSpeedMBps = maxOf(cur.peakSpeedMBps, speedMBps),
+                        speedHistory = (cur.speedHistory + speedMBps).takeLast(28),
+                        etaSeconds = if (allDone) 0 else eta,
+                        elapsedMillis = cur.elapsedMillis + tickMs,
+                        itemProgress = list
+                    )
+                )
+            }
+
+            if (allDone) {
+                recordShareHistory(_uiState.value.shareQueue, "WIFI_DIRECT_SIM")
+                emitToast("Simulasi pemindahan Wi-Fi Direct selesai!")
+                break
+            }
+            kotlinx.coroutines.delay(tickMs)
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        wifiDirectSimJob?.cancel()
+        storageAnalysisJob?.cancel()
+        webShareServer.stop()
     }
 
     private fun emitToast(message: String) {

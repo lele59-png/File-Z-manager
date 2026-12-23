@@ -27,6 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.AddCircleOutline
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
@@ -77,6 +79,7 @@ import com.example.R
 import com.example.data.remote.GitHubContentItem
 import com.example.data.remote.GitHubRepo
 import com.example.ui.FileZUiState
+import com.example.ui.components.DirectRepoCreatorCard
 import com.example.ui.components.FileTypeBadge
 import com.example.ui.components.MonoBadge
 import com.example.ui.theme.ConsoleBackground
@@ -109,6 +112,15 @@ fun RepoExplorerSection(
     onOpenFileCommits: (GitHubRepo, String, String) -> Unit,
     onCloseCommits: () -> Unit,
     onRefreshCommits: () -> Unit,
+    onOpenRepoStats: (GitHubRepo, String) -> Unit,
+    onCloseRepoStats: () -> Unit,
+    onRefreshRepoStats: () -> Unit,
+    onDirectRepoNameChange: (String) -> Unit,
+    onDirectRepoDescChange: (String) -> Unit,
+    onDirectRepoPrivateChange: (Boolean) -> Unit,
+    onDirectRepoAutoInitChange: (Boolean) -> Unit,
+    onDirectRepoGitignoreChange: (String?) -> Unit,
+    onCreateRepoDirectly: () -> Unit,
     onCopyText: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -117,6 +129,7 @@ fun RepoExplorerSection(
     var pendingDeleteRepo by remember { mutableStateOf<GitHubRepo?>(null) }
     var deleteRepoConfirmText by remember { mutableStateOf("") }
     var showBranchMenu by remember { mutableStateOf(false) }
+    var showCreateRepoSheet by remember { mutableStateOf(false) }
 
     val browsingRepo = uiState.browsingRepo
 
@@ -210,6 +223,24 @@ fun RepoExplorerSection(
                             } else {
                                 Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.cd_refresh))
                             }
+                        }
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                    ) {
+                        IconButton(
+                            onClick = { showCreateRepoSheet = true },
+                            modifier = Modifier
+                                .size(52.dp)
+                                .testTag("repo_list_create_direct_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AddCircleOutline,
+                                contentDescription = "Cipta Repo Baharu",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
                         }
                     }
                 }
@@ -360,6 +391,17 @@ fun RepoExplorerSection(
                                     )
                                 }
                                 IconButton(
+                                    onClick = { onOpenRepoStats(repo, repo.defaultBranch) },
+                                    modifier = Modifier.testTag("repo_stats_button_${repo.name}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BarChart,
+                                        contentDescription = stringResource(R.string.cd_repo_stats),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
                                     onClick = { onOpenRepoCommits(repo, repo.defaultBranch) },
                                     modifier = Modifier.testTag("repo_commits_button_${repo.name}")
                                 ) {
@@ -488,6 +530,16 @@ fun RepoExplorerSection(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { onOpenRepoStats(browsingRepo, uiState.browsingBranch) },
+                                modifier = Modifier.testTag("browsing_repo_stats_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.BarChart,
+                                    contentDescription = stringResource(R.string.cd_repo_stats),
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                             }
                             IconButton(
@@ -826,6 +878,20 @@ fun RepoExplorerSection(
         )
     }
 
+    // ---- GitHub Repository Statistics Dialog ----
+    val statsRepo = uiState.statsRepo
+    if (statsRepo != null) {
+        RepoStatsDialog(
+            repo = statsRepo,
+            branch = uiState.statsBranch,
+            stats = uiState.repoStatsResult,
+            isLoading = uiState.isLoadingRepoStats,
+            errorMessage = uiState.repoStatsError,
+            onDismiss = onCloseRepoStats,
+            onRefresh = onRefreshRepoStats
+        )
+    }
+
     // ---- Delete Remote File / Folder Confirmation Dialog ----
     pendingDeleteItem?.let { target ->
         val isDir = target.type == "dir"
@@ -948,6 +1014,41 @@ fun RepoExplorerSection(
                 }
             }
         )
+    }
+
+    if (showCreateRepoSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showCreateRepoSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, bottom = 28.dp)
+            ) {
+                DirectRepoCreatorCard(
+                    uiState = uiState,
+                    onRepoNameChange = onDirectRepoNameChange,
+                    onRepoDescriptionChange = onDirectRepoDescChange,
+                    onIsPrivateChange = onDirectRepoPrivateChange,
+                    onAutoInitChange = onDirectRepoAutoInitChange,
+                    onGitignoreChange = onDirectRepoGitignoreChange,
+                    onCreateRepo = onCreateRepoDirectly,
+                    onGoToTokenTab = {
+                        showCreateRepoSheet = false
+                        onGoToAccount()
+                    },
+                    onCopyUrl = onCopyText,
+                    onOpenUrl = onOpenUrl,
+                    onOpenCreatedRepo = { repo ->
+                        showCreateRepoSheet = false
+                        onOpenRepo(repo)
+                    }
+                )
+            }
+        }
     }
 }
 

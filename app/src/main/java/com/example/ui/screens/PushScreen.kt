@@ -126,6 +126,15 @@ fun PushScreen(
     onOpenFileCommits: (GitHubRepo, String, String) -> Unit,
     onCloseCommits: () -> Unit,
     onRefreshCommits: () -> Unit,
+    onOpenRepoStats: (GitHubRepo, String) -> Unit,
+    onCloseRepoStats: () -> Unit,
+    onRefreshRepoStats: () -> Unit,
+    onDirectRepoNameChange: (String) -> Unit,
+    onDirectRepoDescChange: (String) -> Unit,
+    onDirectRepoPrivateChange: (Boolean) -> Unit,
+    onDirectRepoAutoInitChange: (Boolean) -> Unit,
+    onDirectRepoGitignoreChange: (String?) -> Unit,
+    onCreateRepoDirectly: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showRepoPicker by remember { mutableStateOf(false) }
@@ -213,6 +222,15 @@ fun PushScreen(
                 onOpenFileCommits = onOpenFileCommits,
                 onCloseCommits = onCloseCommits,
                 onRefreshCommits = onRefreshCommits,
+                onOpenRepoStats = onOpenRepoStats,
+                onCloseRepoStats = onCloseRepoStats,
+                onRefreshRepoStats = onRefreshRepoStats,
+                onDirectRepoNameChange = onDirectRepoNameChange,
+                onDirectRepoDescChange = onDirectRepoDescChange,
+                onDirectRepoPrivateChange = onDirectRepoPrivateChange,
+                onDirectRepoAutoInitChange = onDirectRepoAutoInitChange,
+                onDirectRepoGitignoreChange = onDirectRepoGitignoreChange,
+                onCreateRepoDirectly = onCreateRepoDirectly,
                 onCopyText = onCopyUrl,
                 onOpenUrl = onOpenUrl,
                 modifier = Modifier.weight(1f)
