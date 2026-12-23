@@ -7,36 +7,57 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -44,7 +65,9 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -67,14 +90,17 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.PushHistoryEntity
 import com.example.ui.components.FileZBrandMark
 import com.example.ui.screens.AccountScreen
+import com.example.ui.screens.AiZeroScreen
 import com.example.ui.screens.FilesScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.PushScreen
 import com.example.ui.screens.ShareScreen
 import com.example.ui.screens.SimulatorScreen
+import com.example.ui.screens.TermuxScreen
 import com.example.utils.LogExporter
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FileZApp(
     viewModel: MainViewModel = viewModel()
@@ -89,6 +115,15 @@ fun FileZApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var pendingExportEntry by remember { mutableStateOf<PushHistoryEntity?>(null) }
+    var showMoreMenuSheet by remember { mutableStateOf(false) }
+
+    val secondaryMenuTabs = remember {
+        listOf(AppTab.SIMULATOR, AppTab.SHARE, AppTab.HISTORY, AppTab.ACCOUNT)
+    }
+
+    BackHandler(enabled = uiState.activeTab != AppTab.FILES && !showMoreMenuSheet) {
+        viewModel.selectTab(AppTab.FILES)
+    }
 
     // Automatically re-check storage permission and refresh phone storage when user returns from Settings
     DisposableEffect(lifecycleOwner) {
@@ -204,8 +239,8 @@ fun FileZApp(
 
     val copyToClipboard: (String) -> Unit = { text ->
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("GitHub URL", text))
-        scope.launch { snackbarHostState.showSnackbar("Pautan disalin ke papan keratan.") }
+        clipboard.setPrimaryClip(ClipData.newPlainText("File Z Text", text))
+        scope.launch { snackbarHostState.showSnackbar("Disalin ke papan keratan.") }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -216,11 +251,19 @@ fun FileZApp(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (!useNavRail) {
+                    val primaryCompactTabs = listOf(
+                        AppTab.FILES,
+                        AppTab.TERMUX,
+                        AppTab.AI_ZERO,
+                        AppTab.PUSH
+                    )
+                    val isMenuSelected = uiState.activeTab in secondaryMenuTabs
+
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer,
                         tonalElevation = 2.dp
                     ) {
-                        AppTab.entries.forEach { tab ->
+                        primaryCompactTabs.forEach { tab ->
                             val selected = uiState.activeTab == tab
                             NavigationBarItem(
                                 selected = selected,
@@ -245,6 +288,39 @@ fun FileZApp(
                                 modifier = Modifier.testTag("nav_${tab.name.lowercase()}")
                             )
                         }
+                        NavigationBarItem(
+                            selected = isMenuSelected,
+                            onClick = { showMoreMenuSheet = true },
+                            icon = {
+                                val icon = if (isMenuSelected) Icons.Rounded.Apps else Icons.Outlined.Apps
+                                if (uiState.shareQueue.isNotEmpty()) {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge(
+                                                containerColor = MaterialTheme.colorScheme.primary,
+                                                contentColor = MaterialTheme.colorScheme.onPrimary
+                                            ) {
+                                                Text(uiState.shareQueue.size.toString())
+                                            }
+                                        }
+                                    ) {
+                                        Icon(icon, contentDescription = "Menu")
+                                    }
+                                } else {
+                                    Icon(icon, contentDescription = "Menu")
+                                }
+                            },
+                            label = {
+                                Text(
+                                    text = if (isMenuSelected) uiState.activeTab.label else "Menu",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            modifier = Modifier.testTag("nav_menu")
+                        )
                     }
                 }
             }
@@ -267,30 +343,35 @@ fun FileZApp(
                             .fillMaxHeight()
                             .windowInsetsPadding(WindowInsets(0))
                     ) {
-                        AppTab.entries.forEach { tab ->
-                            val selected = uiState.activeTab == tab
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { viewModel.selectTab(tab) },
-                                icon = {
-                                    TabIconWithBadge(
-                                        tab = tab,
-                                        selected = selected,
-                                        stagedCount = uiState.stagedFiles.size,
-                                        shareCount = uiState.shareQueue.size
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = tab.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                modifier = Modifier.testTag("rail_${tab.name.lowercase()}")
-                            )
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            AppTab.entries.forEach { tab ->
+                                val selected = uiState.activeTab == tab
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { viewModel.selectTab(tab) },
+                                    icon = {
+                                        TabIconWithBadge(
+                                            tab = tab,
+                                            selected = selected,
+                                            stagedCount = uiState.stagedFiles.size,
+                                            shareCount = uiState.shareQueue.size
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = tab.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("rail_${tab.name.lowercase()}")
+                                )
+                            }
                         }
                     }
                 }
@@ -306,7 +387,7 @@ fun FileZApp(
                         label = "tab_crossfade",
                         modifier = Modifier
                             .fillMaxSize()
-                            .widthIn(max = 760.dp)
+                            .widthIn(max = 820.dp)
                     ) { tab ->
                         when (tab) {
                             AppTab.FILES -> FilesScreen(
@@ -357,6 +438,43 @@ fun FileZApp(
                                 onSelectStorageScope = viewModel::setStorageAnalysisScope,
                                 onRefreshStorageAnalysis = { viewModel.refreshStorageAnalysis() },
                                 onToggleDarkMode = viewModel::toggleDarkMode
+                            )
+
+                            AppTab.TERMUX -> TermuxScreen(
+                                termuxState = uiState.termuxState,
+                                onCommandInputChange = viewModel::updateTermuxCommandInput,
+                                onExecuteCommand = viewModel::executeTermuxCommand,
+                                onExtraKey = viewModel::handleTermuxExtraKey,
+                                onModeChange = viewModel::setTermuxMode,
+                                onClearTerminal = viewModel::clearTermuxTerminal,
+                                onSelectWorkspaceFile = viewModel::selectTermuxWorkspaceFile,
+                                onCreateWorkspaceFile = viewModel::createTermuxWorkspaceFile,
+                                onEditorCodeChange = viewModel::updateTermuxEditorCode,
+                                onSaveAndRunEditorCode = viewModel::saveAndRunTermuxEditorCode,
+                                onPushActiveFile = viewModel::pushActiveTermuxFile,
+                                onWebConsoleLog = viewModel::appendTermuxWebConsoleLog
+                            )
+
+                            AppTab.AI_ZERO -> AiZeroScreen(
+                                uiState = uiState,
+                                catalogModels = viewModel.llamaCppEngine.catalogModels,
+                                selectedModel = viewModel.activeLlamaModel(),
+                                installScript = viewModel.llamaCppEngine.buildTermuxInstallScript(),
+                                launchCommand = viewModel.buildTermuxLlamaServerCommand(),
+                                onSelectModel = viewModel::selectLlamaModel,
+                                onDownloadModel = viewModel::downloadLlamaModel,
+                                onDeleteLocalGguf = viewModel::deleteLocalGguf,
+                                onScanLocalGguf = viewModel::scanLocalGgufFiles,
+                                onEndpointChange = viewModel::updateLlamaEndpoint,
+                                onCheckServerHealth = viewModel::checkLlamaServerHealth,
+                                onCommitStyleChange = viewModel::updateAiCommitStyle,
+                                onCommitContextNoteChange = viewModel::updateAiCommitContextNote,
+                                onGenerateConciseCommit = { viewModel.generateConciseCommitWithAiZero(false) },
+                                onApplyCommitToPush = viewModel::applyGeneratedCommitToPush,
+                                onSendCopilotPrompt = viewModel::sendAiZeroCopilotPrompt,
+                                onClearChat = viewModel::clearAiZeroChat,
+                                onCopyText = copyToClipboard,
+                                onOpenTermux = { viewModel.selectTab(AppTab.TERMUX) }
                             )
 
                             AppTab.SIMULATOR -> SimulatorScreen(
@@ -449,7 +567,9 @@ fun FileZApp(
                                 onDirectRepoPrivateChange = viewModel::updateDirectRepoPrivate,
                                 onDirectRepoAutoInitChange = viewModel::updateDirectRepoAutoInit,
                                 onDirectRepoGitignoreChange = viewModel::updateDirectRepoGitignore,
-                                onCreateRepoDirectly = viewModel::createGitHubRepoDirectly
+                                onCreateRepoDirectly = viewModel::createGitHubRepoDirectly,
+                                onGenerateAiCommit = { viewModel.generateConciseCommitWithAiZero(applyDirectlyToPush = true) },
+                                onOpenAiZero = { viewModel.selectTab(AppTab.AI_ZERO) }
                             )
 
                             AppTab.HISTORY -> HistoryScreen(
@@ -501,6 +621,78 @@ fun FileZApp(
             }
         }
     }
+
+    if (showMoreMenuSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showMoreMenuSheet = false },
+            sheetState = sheetState
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Modul Lain File Z Manager",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                secondaryMenuTabs.forEach { tab ->
+                    val selected = uiState.activeTab == tab
+                    Surface(
+                        onClick = {
+                            viewModel.selectTab(tab)
+                            showMoreMenuSheet = false
+                        },
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .testTag("menu_item_${tab.name.lowercase()}")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            TabIconWithBadge(
+                                tab = tab,
+                                selected = selected,
+                                stagedCount = uiState.stagedFiles.size,
+                                shareCount = uiState.shareQueue.size
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = tab.label, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = when (tab) {
+                                        AppTab.SIMULATOR -> "Analisis folder & jalankan simulasi 7 bahasa"
+                                        AppTab.SHARE -> "ShareMe QR, WebShare & Wi-Fi Direct"
+                                        AppTab.HISTORY -> "Log aktiviti muat naik, padam & eksport teks"
+                                        AppTab.ACCOUNT -> "Token GitHub, cipta repo & tema gelap/cerah"
+                                        else -> ""
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
 }
 
 @Composable
@@ -512,9 +704,11 @@ private fun TabIconWithBadge(
 ) {
     val icon = when (tab) {
         AppTab.FILES -> if (selected) Icons.Rounded.FolderOpen else Icons.Outlined.FolderOpen
-        AppTab.SIMULATOR -> if (selected) Icons.Rounded.Terminal else Icons.Outlined.Terminal
-        AppTab.SHARE -> if (selected) Icons.Rounded.Share else Icons.Outlined.Share
+        AppTab.TERMUX -> if (selected) Icons.Rounded.Terminal else Icons.Outlined.Terminal
+        AppTab.AI_ZERO -> if (selected) Icons.Rounded.SmartToy else Icons.Outlined.SmartToy
         AppTab.PUSH -> if (selected) Icons.Rounded.CloudUpload else Icons.Outlined.CloudUpload
+        AppTab.SIMULATOR -> if (selected) Icons.Rounded.Code else Icons.Outlined.Code
+        AppTab.SHARE -> if (selected) Icons.Rounded.Share else Icons.Outlined.Share
         AppTab.HISTORY -> if (selected) Icons.Rounded.History else Icons.Outlined.History
         AppTab.ACCOUNT -> if (selected) Icons.Rounded.Settings else Icons.Outlined.Settings
     }

@@ -24,4 +24,7 @@
     <string name="cd_repo_stats">Paparan statistik repositori</string>
     <string name="cd_share_item">Kongsi fail atau folder</string>
     <string name="cd_storage_analysis">Analisis ruang storan peranti</string>
+    <string name="cd_aizero_send">Hantar mesej ke Ai zer0</string>
+    <string name="cd_termux_run">Jalankan arahan Termux</string>
+    <string name="cd_menu">Menu modul lain</string>
 </resources>

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -135,6 +137,8 @@ fun PushScreen(
     onDirectRepoAutoInitChange: (Boolean) -> Unit,
     onDirectRepoGitignoreChange: (String?) -> Unit,
     onCreateRepoDirectly: () -> Unit,
+    onGenerateAiCommit: () -> Unit,
+    onOpenAiZero: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showRepoPicker by remember { mutableStateOf(false) }
@@ -706,6 +710,42 @@ fun PushScreen(
                             .fillMaxWidth()
                             .testTag("commit_message_input")
                     )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = onGenerateAiCommit,
+                            enabled = !uiState.isGeneratingCommit,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("push_ai_generate_commit_button")
+                        ) {
+                            if (uiState.isGeneratingCommit) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Menjana...")
+                            } else {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Jana Commit (Ai zer0)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onOpenAiZero,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("push_open_aizero_button")
+                        ) {
+                            Icon(Icons.Rounded.SmartToy, contentDescription = "Buka Ai zer0", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Ai zer0")
+                        }
+                    }
                 }
             }
         }

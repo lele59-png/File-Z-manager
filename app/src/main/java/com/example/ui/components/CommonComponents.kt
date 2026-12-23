@@ -77,7 +77,7 @@ fun FileZBrandMark(
     modifier: Modifier = Modifier
 ) {
     Image(
-        painter = painterResource(id = R.drawable.ic_file_z_red_green_1797947756640),
+        painter = painterResource(id = R.drawable.ic_file_z_code),
         contentDescription = stringResource(R.string.cd_app_logo),
         contentScale = ContentScale.Crop,
         modifier = modifier

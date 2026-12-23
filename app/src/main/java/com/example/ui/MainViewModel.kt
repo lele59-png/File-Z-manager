@@ -5,6 +5,13 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ai.AiMessageRole
+import com.example.data.ai.AiZeroMessage
+import com.example.data.ai.CommitStyle
+import com.example.data.ai.LlamaCppEngine
+import com.example.data.ai.LlamaCppModel
+import com.example.data.ai.LlamaServerStatus
+import com.example.data.ai.LocalGgufFile
 import com.example.data.files.BreadcrumbItem
 import com.example.data.files.DeviceStorageAnalysis
 import com.example.data.files.FilePreviewResult
@@ -51,6 +58,13 @@ import com.example.data.simulator.FolderSimulationSummary
 import com.example.data.simulator.SimLanguage
 import com.example.data.simulator.SimRunResult
 import com.example.data.simulator.SimulatedProjectFile
+import com.example.data.termux.TermuxEngine
+import com.example.data.termux.TermuxFileItem
+import com.example.data.termux.TermuxLineStyle
+import com.example.data.termux.TermuxOutputLine
+import com.example.data.termux.TermuxUiState
+import com.example.data.termux.TermuxWorkspaceMode
+import com.example.ui.screens.TermuxExtraKey
 import com.example.utils.FormatUtils
 import com.example.utils.LogExporter
 import kotlinx.coroutines.Dispatchers
@@ -70,9 +84,11 @@ import java.io.File
 
 enum class AppTab(val label: String) {
     FILES("Fail"),
+    TERMUX("Termux"),
+    AI_ZERO("Ai zer0"),
+    PUSH("Push"),
     SIMULATOR("Simulasi"),
     SHARE("Kongsi"),
-    PUSH("Push"),
     HISTORY("Log"),
     ACCOUNT("Tetapan")
 }
@@ -221,7 +237,34 @@ data class FileZUiState(
     val isPreparingShare: Boolean = false,
     val shareProgressMessage: String = "",
     val webShareState: WebShareServerState = WebShareServerState(),
-    val wifiDirectSim: WifiDirectSimState = WifiDirectSimState()
+    val wifiDirectSim: WifiDirectSimState = WifiDirectSimState(),
+
+    // Ai zer0 (llama.cpp Copilot Replacement + Concise Commit Generator)
+    val selectedLlamaModelId: String = "qwen25-coder-1.5b",
+    val localGgufFiles: List<LocalGgufFile> = emptyList(),
+    val isScanningGguf: Boolean = false,
+    val downloadingGgufModelId: String? = null,
+    val downloadingGgufProgress: Float = 0f,
+    val llamaEndpointInput: String = LlamaServerStatus.DEFAULT_LLAMA_ENDPOINT,
+    val llamaServerStatus: LlamaServerStatus = LlamaServerStatus(),
+    val isCheckingLlamaHealth: Boolean = false,
+    val aiCommitStyle: CommitStyle = CommitStyle.CONVENTIONAL,
+    val aiCommitContextNote: String = "",
+    val isGeneratingCommit: Boolean = false,
+    val lastGeneratedCommit: String = "",
+    val lastGeneratedCommitSource: String = "",
+    val aiZeroMessages: List<AiZeroMessage> = listOf(
+        AiZeroMessage(
+            id = "ai_welcome",
+            role = AiMessageRole.SYSTEM,
+            content = "Ai zer0 sedia sebagai penganti Copilot berasaskan llama.cpp tempatan. Pilih model GGUF di tab Model, sambungkan llama-server di Termux, atau jana mesej commit ringkas terus dari fail staged anda.",
+            modelTag = "llama.cpp"
+        )
+    ),
+    val isAiThinking: Boolean = false,
+
+    // Authentic Termux Terminal + Live Coding & Output Workspace
+    val termuxState: TermuxUiState = TermuxUiState()
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -235,6 +278,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val apiService = GitHubClient.createService { tokenStore.getToken() }
     private val repository = GitHubPushRepository(apiService, safManager, dao)
     private val sharePackageHelper = SharePackageHelper(application, safManager)
+    val llamaCppEngine = LlamaCppEngine(application)
+    private val termuxEngine = TermuxEngine(application, llamaCppEngine)
     private val webShareServer = LocalWebShareServer(
         context = application,
         packageHelper = sharePackageHelper,
@@ -282,6 +327,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var stagingJob: Job? = null
     private var wifiDirectSimJob: Job? = null
     private var storageAnalysisJob: Job? = null
+    private var ggufDownloadJob: Job? = null
 
     init {
         val existingToken = tokenStore.getToken()
@@ -290,6 +336,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             verifyAndSaveToken(existingToken, silent = true)
         }
         refreshStoragePermissionState()
+        initAiZeroAndTermux()
     }
 
     fun selectTab(tab: AppTab) {
@@ -2738,10 +2785,539 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---- Ai zer0 (llama.cpp) & Termux Workspace ----
+
+    private fun initAiZeroAndTermux() {
+        viewModelScope.launch {
+            termuxEngine.ensureStarterWorkspace()
+            val home = termuxEngine.getHomeDir()
+            val files = termuxEngine.listWorkspaceFiles(home)
+            val starter = File(home, "main.py").takeIf { it.exists() }
+                ?: files.firstOrNull { !it.isDirectory }?.let { File(it.path) }
+            val (lang, code) = if (starter != null) {
+                termuxEngine.readFileForEditor(starter)
+            } else {
+                SimLanguage.PYTHON to CodeSimulatorEngine.sampleCode(SimLanguage.PYTHON)
+            }
+            val initialRun = CodeSimulatorEngine.simulateSingleCode(lang, starter?.name ?: "main.py", code)
+
+            _uiState.update { state ->
+                state.copy(
+                    termuxState = state.termuxState.copy(
+                        currentDirPath = home.absolutePath,
+                        promptPathLabel = termuxEngine.formatPromptPath(home),
+                        lines = termuxEngine.initialBannerLines(),
+                        workspaceFiles = files,
+                        activeFileName = starter?.name ?: "main.py",
+                        activeFilePath = starter?.absolutePath ?: File(home, "main.py").absolutePath,
+                        activeLanguage = lang,
+                        editorCode = code,
+                        liveRunResult = initialRun
+                    )
+                )
+            }
+            scanLocalGgufFiles()
+        }
+    }
+
+    fun activeLlamaModel(): LlamaCppModel {
+        val id = _uiState.value.selectedLlamaModelId
+        return llamaCppEngine.catalogModels.firstOrNull { it.id == id }
+            ?: llamaCppEngine.catalogModels.first()
+    }
+
+    fun buildTermuxLlamaServerCommand(): String {
+        val model = activeLlamaModel()
+        val localMatch = _uiState.value.localGgufFiles.firstOrNull {
+            it.matchedModelId == model.id || it.name.equals(model.ggufFileName, ignoreCase = true)
+        }
+        return llamaCppEngine.buildTermuxServerCommand(model, localMatch?.path)
+    }
+
+    fun selectLlamaModel(model: LlamaCppModel) {
+        _uiState.update { it.copy(selectedLlamaModelId = model.id) }
+        emitToast("Model Ai zer0: ${model.displayName}")
+    }
+
+    fun scanLocalGgufFiles() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isScanningGguf = true) }
+            val files = llamaCppEngine.scanLocalGgufFiles()
+            _uiState.update { it.copy(isScanningGguf = false, localGgufFiles = files) }
+        }
+    }
+
+    fun downloadLlamaModel(model: LlamaCppModel) {
+        if (_uiState.value.downloadingGgufModelId != null) {
+            emitToast("Muat turun lain sedang berjalan.")
+            return
+        }
+        ggufDownloadJob?.cancel()
+        ggufDownloadJob = viewModelScope.launch {
+            _uiState.update { it.copy(downloadingGgufModelId = model.id, downloadingGgufProgress = 0f) }
+            llamaCppEngine.downloadModel(model) { downloaded, total ->
+                val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                _uiState.update { it.copy(downloadingGgufProgress = frac) }
+            }.onSuccess { file ->
+                _uiState.update {
+                    it.copy(
+                        downloadingGgufModelId = null,
+                        downloadingGgufProgress = 0f,
+                        selectedLlamaModelId = model.id
+                    )
+                }
+                emitToast("GGUF dimuat turun: ${file.name}")
+                scanLocalGgufFiles()
+            }.onFailure { err ->
+                _uiState.update { it.copy(downloadingGgufModelId = null, downloadingGgufProgress = 0f) }
+                emitToast(err.localizedMessage ?: "Gagal memuat turun model GGUF.")
+            }
+        }
+    }
+
+    fun deleteLocalGguf(file: LocalGgufFile) {
+        viewModelScope.launch {
+            val ok = llamaCppEngine.deleteLocalGguf(file.path)
+            if (ok) {
+                emitToast("Fail GGUF '${file.name}' dipadam.")
+                scanLocalGgufFiles()
+            } else {
+                emitToast("Tidak dapat memadam '${file.name}' (mungkin fail baca sahaja).")
+            }
+        }
+    }
+
+    fun updateLlamaEndpoint(endpoint: String) {
+        _uiState.update { it.copy(llamaEndpointInput = endpoint) }
+    }
+
+    fun checkLlamaServerHealth() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingLlamaHealth = true) }
+            val status = llamaCppEngine.checkServerHealth(_uiState.value.llamaEndpointInput)
+            _uiState.update {
+                it.copy(
+                    isCheckingLlamaHealth = false,
+                    llamaServerStatus = status
+                )
+            }
+            emitToast(if (status.isOnline) "llama-server aktif: ${status.loadedModelId}" else "llama-server tidak aktif pada ${status.endpoint}")
+        }
+    }
+
+    fun updateAiCommitStyle(style: CommitStyle) {
+        _uiState.update { it.copy(aiCommitStyle = style) }
+    }
+
+    fun updateAiCommitContextNote(note: String) {
+        _uiState.update { it.copy(aiCommitContextNote = note) }
+    }
+
+    fun generateConciseCommitWithAiZero(applyDirectlyToPush: Boolean = false) {
+        if (_uiState.value.isGeneratingCommit) return
+        viewModelScope.launch {
+            val state = _uiState.value
+            val model = activeLlamaModel()
+            _uiState.update { it.copy(isGeneratingCommit = true) }
+            val repoName = if (state.createNewRepo) {
+                state.newRepoName
+            } else {
+                state.selectedExistingRepo?.name.orEmpty()
+            }
+            val result = llamaCppEngine.generateConciseCommit(
+                baseUrl = state.llamaEndpointInput,
+                model = model,
+                stagedFiles = state.stagedFiles,
+                repoName = repoName,
+                userNote = state.aiCommitContextNote,
+                style = state.aiCommitStyle
+            )
+            _uiState.update { s ->
+                s.copy(
+                    isGeneratingCommit = false,
+                    lastGeneratedCommit = result.message,
+                    lastGeneratedCommitSource = "${result.modelLabel} · ${result.latencyMs}ms",
+                    commitMessage = if (applyDirectlyToPush) result.message else s.commitMessage
+                )
+            }
+            if (applyDirectlyToPush) {
+                emitToast("Mesej commit ringkas dijana: ${result.message}")
+            }
+        }
+    }
+
+    fun applyGeneratedCommitToPush(commitMsg: String) {
+        val clean = commitMsg.trim()
+        if (clean.isBlank()) return
+        _uiState.update {
+            it.copy(
+                commitMessage = clean,
+                activeTab = AppTab.PUSH,
+                pushSubTab = 0
+            )
+        }
+        emitToast("Mesej commit ditetapkan ke skrin Push.")
+    }
+
+    fun sendAiZeroCopilotPrompt(prompt: String) {
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isBlank() || _uiState.value.isAiThinking) return
+        val model = activeLlamaModel()
+        val userMsg = AiZeroMessage(
+            id = "u_${System.currentTimeMillis()}",
+            role = AiMessageRole.USER,
+            content = cleanPrompt,
+            modelTag = model.parameterSize
+        )
+        _uiState.update { s ->
+            s.copy(
+                aiZeroMessages = s.aiZeroMessages + userMsg,
+                isAiThinking = true
+            )
+        }
+
+        viewModelScope.launch {
+            val state = _uiState.value
+            val response = llamaCppEngine.chatWithCopilot(
+                baseUrl = state.llamaEndpointInput,
+                model = model,
+                history = state.aiZeroMessages,
+                userPrompt = cleanPrompt,
+                stagedFiles = state.stagedFiles,
+                activeCodeContext = "// ${state.termuxState.activeFileName}\n${state.termuxState.editorCode}"
+            )
+            response.onSuccess { (reply, elapsed) ->
+                val maybeCommit = if (cleanPrompt.contains("commit", ignoreCase = true)) {
+                    reply.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.trim('"', '`')?.take(68)
+                } else null
+                val aiMsg = AiZeroMessage(
+                    id = "a_${System.currentTimeMillis()}",
+                    role = AiMessageRole.ASSISTANT,
+                    content = reply,
+                    modelTag = model.displayName,
+                    suggestedCommit = maybeCommit,
+                    latencyMs = elapsed
+                )
+                _uiState.update { s ->
+                    s.copy(
+                        isAiThinking = false,
+                        aiZeroMessages = s.aiZeroMessages + aiMsg
+                    )
+                }
+            }.onFailure { err ->
+                val repoName = if (state.createNewRepo) state.newRepoName else state.selectedExistingRepo?.name.orEmpty()
+                val commitSuggestion = llamaCppEngine.buildLocalCommitSuggestion(
+                    stagedFiles = state.stagedFiles,
+                    repoName = repoName,
+                    userNote = cleanPrompt,
+                    style = state.aiCommitStyle
+                )
+                val guidance = buildString {
+                    appendLine("Pelayan tempatan llama-server (${state.llamaEndpointInput}) belum berjalan (${err.localizedMessage ?: "offline"}). ")
+                    appendLine()
+                    appendLine("Untuk respons penuh ${model.displayName} (${model.quantization}):")
+                    appendLine("1. Buka tab Pelayan atau Termux")
+                    appendLine("2. Jalankan: ${buildTermuxLlamaServerCommand()}")
+                    appendLine()
+                    append("Cadangan mesej commit ringkas dari analisis fail staged: $commitSuggestion")
+                }
+                val sysMsg = AiZeroMessage(
+                    id = "s_${System.currentTimeMillis()}",
+                    role = AiMessageRole.SYSTEM,
+                    content = guidance,
+                    modelTag = "llama.cpp offline",
+                    suggestedCommit = commitSuggestion
+                )
+                _uiState.update { s ->
+                    s.copy(
+                        isAiThinking = false,
+                        aiZeroMessages = s.aiZeroMessages + sysMsg
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAiZeroChat() {
+        _uiState.update { s ->
+            s.copy(
+                aiZeroMessages = listOf(
+                    AiZeroMessage(
+                        id = "ai_welcome_${System.currentTimeMillis()}",
+                        role = AiMessageRole.SYSTEM,
+                        content = "Sembang dikosongkan. Model aktif: ${activeLlamaModel().displayName}.",
+                        modelTag = "llama.cpp"
+                    )
+                )
+            )
+        }
+    }
+
+    fun updateTermuxCommandInput(value: String) {
+        val current = _uiState.value.termuxState
+        if (current.ctrlActive && value.length == current.commandInput.length + 1) {
+            val ch = value.lastOrNull()?.lowercaseChar()
+            if (ch == 'l') {
+                clearTermuxTerminal()
+                _uiState.update { s -> s.copy(termuxState = s.termuxState.copy(ctrlActive = false, commandInput = "")) }
+                return
+            } else if (ch == 'c') {
+                _uiState.update { s ->
+                    val appended = s.termuxState.lines + TermuxOutputLine(
+                        id = "ctrlc_${System.currentTimeMillis()}",
+                        text = "${s.termuxState.promptPathLabel} \$ ${s.termuxState.commandInput}^C",
+                        style = TermuxLineStyle.PROMPT
+                    )
+                    s.copy(termuxState = s.termuxState.copy(ctrlActive = false, commandInput = "", lines = appended.takeLast(300)))
+                }
+                return
+            }
+        }
+        _uiState.update { s ->
+            s.copy(termuxState = s.termuxState.copy(commandInput = value))
+        }
+    }
+
+    fun setTermuxMode(mode: TermuxWorkspaceMode) {
+        _uiState.update { s -> s.copy(termuxState = s.termuxState.copy(mode = mode)) }
+    }
+
+    fun clearTermuxTerminal() {
+        _uiState.update { s ->
+            s.copy(termuxState = s.termuxState.copy(lines = emptyList()))
+        }
+    }
+
+    fun handleTermuxExtraKey(key: TermuxExtraKey) {
+        val tx = _uiState.value.termuxState
+        when (key) {
+            TermuxExtraKey.ESC -> _uiState.update { s ->
+                s.copy(termuxState = tx.copy(commandInput = "", ctrlActive = false, altActive = false))
+            }
+            TermuxExtraKey.SLASH -> _uiState.update { s ->
+                s.copy(termuxState = tx.copy(commandInput = tx.commandInput + "/"))
+            }
+            TermuxExtraKey.MINUS -> _uiState.update { s ->
+                s.copy(termuxState = tx.copy(commandInput = tx.commandInput + "-"))
+            }
+            TermuxExtraKey.CTRL -> _uiState.update { s ->
+                s.copy(termuxState = tx.copy(ctrlActive = !tx.ctrlActive))
+            }
+            TermuxExtraKey.ALT -> _uiState.update { s ->
+                s.copy(termuxState = tx.copy(altActive = !tx.altActive))
+            }
+            TermuxExtraKey.UP -> {
+                val prev = tx.commandHistory.lastOrNull()
+                if (prev != null) {
+                    _uiState.update { s -> s.copy(termuxState = tx.copy(commandInput = prev)) }
+                }
+            }
+            TermuxExtraKey.DOWN -> _uiState.update { s ->
+                s.copy(termuxState = tx.copy(commandInput = ""))
+            }
+            TermuxExtraKey.TAB -> {
+                val token = tx.commandInput.substringAfterLast(' ')
+                if (token.isNotBlank()) {
+                    val match = tx.workspaceFiles.firstOrNull { it.name.startsWith(token, ignoreCase = true) }?.name
+                    if (match != null) {
+                        val prefix = tx.commandInput.substringBeforeLast(token)
+                        _uiState.update { s -> s.copy(termuxState = tx.copy(commandInput = prefix + match)) }
+                    }
+                } else {
+                    _uiState.update { s -> s.copy(termuxState = tx.copy(commandInput = tx.commandInput + "    ")) }
+                }
+            }
+            TermuxExtraKey.HOME, TermuxExtraKey.END, TermuxExtraKey.LEFT, TermuxExtraKey.RIGHT,
+            TermuxExtraKey.PGUP, TermuxExtraKey.PGDN -> Unit
+        }
+    }
+
+    fun executeTermuxCommand(rawCommand: String) {
+        val trimmed = rawCommand.trim()
+        val currentState = _uiState.value
+        _uiState.update { s ->
+            val nextHist = if (trimmed.isNotBlank()) (s.termuxState.commandHistory + trimmed).takeLast(40) else s.termuxState.commandHistory
+            s.copy(
+                termuxState = s.termuxState.copy(
+                    commandInput = "",
+                    ctrlActive = false,
+                    altActive = false,
+                    commandHistory = nextHist,
+                    isRunningCommand = true
+                )
+            )
+        }
+        viewModelScope.launch {
+            val outcome = termuxEngine.executeCommand(
+                rawCommand = trimmed,
+                currentState = _uiState.value.termuxState,
+                llamaEndpoint = currentState.llamaEndpointInput,
+                stagedFiles = currentState.stagedFiles
+            )
+            val targetDir = outcome.newDir ?: File(_uiState.value.termuxState.currentDirPath.ifBlank { termuxEngine.getHomeDir().absolutePath })
+            val refreshedFiles = termuxEngine.listWorkspaceFiles(targetDir)
+            val openedEditor = outcome.openEditorFile?.let { f ->
+                val (lang, code) = termuxEngine.readFileForEditor(f)
+                Triple(f, lang, code)
+            }
+
+            _uiState.update { s ->
+                val cur = s.termuxState
+                val baseLines = if (outcome.clearPrevious) emptyList() else cur.lines
+                val updatedLines = (baseLines + outcome.appendedLines).takeLast(300)
+                s.copy(
+                    termuxState = cur.copy(
+                        currentDirPath = targetDir.absolutePath,
+                        promptPathLabel = termuxEngine.formatPromptPath(targetDir),
+                        lines = updatedLines,
+                        installedPackages = outcome.installedPackages ?: cur.installedPackages,
+                        workspaceFiles = refreshedFiles,
+                        activeFileName = openedEditor?.first?.name ?: cur.activeFileName,
+                        activeFilePath = openedEditor?.first?.absolutePath ?: cur.activeFilePath,
+                        activeLanguage = openedEditor?.second ?: cur.activeLanguage,
+                        editorCode = openedEditor?.third ?: cur.editorCode,
+                        liveRunResult = outcome.runResult ?: cur.liveRunResult,
+                        mode = outcome.switchMode ?: cur.mode,
+                        isRunningCommand = false
+                    )
+                )
+            }
+        }
+    }
+
+    fun selectTermuxWorkspaceFile(item: TermuxFileItem) {
+        if (item.isDirectory) {
+            executeTermuxCommand("cd \"${item.name}\"")
+            return
+        }
+        viewModelScope.launch {
+            val file = File(item.path)
+            val (lang, code) = termuxEngine.readFileForEditor(file)
+            val run = CodeSimulatorEngine.simulateSingleCode(lang, file.name, code)
+            _uiState.update { s ->
+                s.copy(
+                    termuxState = s.termuxState.copy(
+                        activeFileName = file.name,
+                        activeFilePath = file.absolutePath,
+                        activeLanguage = lang,
+                        editorCode = code,
+                        liveRunResult = run
+                    )
+                )
+            }
+        }
+    }
+
+    fun createTermuxWorkspaceFile(fileName: String) {
+        val clean = fileName.trim().replace("/", "")
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val dir = File(_uiState.value.termuxState.currentDirPath.ifBlank { termuxEngine.getHomeDir().absolutePath })
+            val target = File(dir, clean)
+            val lang = SimLanguage.fromFileName(clean) ?: SimLanguage.PYTHON
+            val template = CodeSimulatorEngine.sampleCode(lang)
+            termuxEngine.saveEditorCode(target.absolutePath, template)
+            val refreshed = termuxEngine.listWorkspaceFiles(dir)
+            val run = CodeSimulatorEngine.simulateSingleCode(lang, clean, template)
+            _uiState.update { s ->
+                s.copy(
+                    termuxState = s.termuxState.copy(
+                        workspaceFiles = refreshed,
+                        activeFileName = clean,
+                        activeFilePath = target.absolutePath,
+                        activeLanguage = lang,
+                        editorCode = template,
+                        liveRunResult = run
+                    )
+                )
+            }
+            emitToast("Fail '$clean' dicipta dalam Termux.")
+        }
+    }
+
+    fun updateTermuxEditorCode(code: String) {
+        _uiState.update { s -> s.copy(termuxState = s.termuxState.copy(editorCode = code)) }
+    }
+
+    fun saveAndRunTermuxEditorCode() {
+        val tx = _uiState.value.termuxState
+        viewModelScope.launch {
+            val filePath = tx.activeFilePath.ifBlank {
+                File(termuxEngine.getHomeDir(), tx.activeFileName).absolutePath
+            }
+            termuxEngine.saveEditorCode(filePath, tx.editorCode)
+            val lang = SimLanguage.fromFileName(tx.activeFileName) ?: tx.activeLanguage
+            val result = CodeSimulatorEngine.simulateSingleCode(lang, tx.activeFileName, tx.editorCode)
+            val consoleAppend = buildList {
+                add(TermuxOutputLine("tx_run_${System.currentTimeMillis()}", "${tx.promptPathLabel} \$ run ${tx.activeFileName}", TermuxLineStyle.PROMPT))
+                result.stdout.forEachIndexed { i, line ->
+                    add(
+                        TermuxOutputLine(
+                            id = "tx_out_${System.currentTimeMillis()}_$i",
+                            text = line.text,
+                            style = when {
+                                line.isError -> TermuxLineStyle.STDERR
+                                line.isSystem -> TermuxLineStyle.SYSTEM
+                                else -> TermuxLineStyle.STDOUT
+                            }
+                        )
+                    )
+                }
+            }
+            _uiState.update { s ->
+                val cur = s.termuxState
+                s.copy(
+                    termuxState = cur.copy(
+                        activeFilePath = filePath,
+                        activeLanguage = lang,
+                        liveRunResult = result,
+                        lines = (cur.lines + consoleAppend).takeLast(300),
+                        liveWebConsoleLogs = emptyList()
+                    )
+                )
+            }
+        }
+    }
+
+    fun pushActiveTermuxFile() {
+        val tx = _uiState.value.termuxState
+        viewModelScope.launch {
+            val file = File(tx.activeFilePath.ifBlank { File(termuxEngine.getHomeDir(), tx.activeFileName).absolutePath })
+            termuxEngine.saveEditorCode(file.absolutePath, tx.editorCode)
+            val staged = StagedFile(
+                uri = Uri.fromFile(file),
+                relativePath = file.name,
+                name = file.name,
+                sizeBytes = file.length(),
+                mimeType = "text/plain",
+                isStandalone = true
+            )
+            _uiState.update { s ->
+                val merged = (s.stagedFiles + staged).distinctBy { it.relativePath }
+                s.copy(
+                    standaloneFiles = (s.standaloneFiles + staged).distinctBy { it.relativePath },
+                    stagedFiles = merged,
+                    stagedSourceLabel = "Termux Workspace",
+                    activeTab = AppTab.PUSH,
+                    pushSubTab = 0
+                )
+            }
+            emitToast("'${file.name}' ditambah ke senarai GitHub Push.")
+        }
+    }
+
+    fun appendTermuxWebConsoleLog(log: String) {
+        _uiState.update { s ->
+            val updated = (s.termuxState.liveWebConsoleLogs + log).takeLast(25)
+            s.copy(termuxState = s.termuxState.copy(liveWebConsoleLogs = updated))
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         wifiDirectSimJob?.cancel()
         storageAnalysisJob?.cancel()
+        ggufDownloadJob?.cancel()
         webShareServer.stop()
     }
 
