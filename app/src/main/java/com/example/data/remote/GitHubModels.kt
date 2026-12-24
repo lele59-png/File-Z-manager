@@ -132,6 +132,7 @@ data class PutContentRequest(
 
 @JsonClass(generateAdapter = true)
 data class PutContentResponse(
+    val content: GitHubContentItem? = null,
     val commit: GitCommitSummary? = null
 )
 

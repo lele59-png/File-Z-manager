@@ -17,6 +17,7 @@ import com.example.data.remote.CreateTreeResponse
 import com.example.data.remote.GitCommitObject
 import com.example.data.remote.GitCommitSummary
 import com.example.data.remote.GitHubApiService
+import com.example.data.remote.GitHubContentItem
 import com.example.data.remote.GitHubRepo
 import com.example.data.remote.GitRefObject
 import com.example.data.remote.GitRefResponse
@@ -26,6 +27,8 @@ import com.example.data.remote.PutContentResponse
 import com.example.data.remote.RepoOwner
 import com.example.data.repository.GitHubPushRepository
 import com.example.data.repository.PushRequestConfig
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.ResponseBody.Companion.toResponseBody
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -256,5 +259,104 @@ class FileAndGitHubCreationTest {
 
         assertTrue(pushResult.isSuccess)
         assertEquals(listOf("apps/release/src/Main.kt"), capturedTreePaths)
+    }
+
+    @Test
+    fun `fetchRemoteFileTextPreview supports zero-byte files and saveRemoteFileEdit handles sha updates and 409 conflicts`() = runBlocking {
+        var returnConflict = false
+        val fakeApi = Proxy.newProxyInstance(
+            GitHubApiService::class.java.classLoader,
+            arrayOf(GitHubApiService::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "getFileContent" -> Response.success(
+                    GitHubContentItem(
+                        name = "empty.py",
+                        path = "scripts/empty.py",
+                        sha = "sha_empty_001",
+                        size = 0L,
+                        type = "file",
+                        content = null
+                    )
+                )
+                "putFileContent" -> {
+                    if (returnConflict) {
+                        Response.error<PutContentResponse>(
+                            409,
+                            """{"message":"scripts/empty.py does not match sha_empty_001"}"""
+                                .toResponseBody("application/json".toMediaTypeOrNull())
+                        )
+                    } else {
+                        val body = args[3] as PutContentRequest
+                        val decodedLen = Base64.decode(body.content, Base64.DEFAULT).size.toLong()
+                        Response.success(
+                            PutContentResponse(
+                                content = GitHubContentItem(
+                                    name = "empty.py",
+                                    path = "scripts/empty.py",
+                                    sha = "sha_updated_002",
+                                    size = decodedLen,
+                                    type = "file"
+                                ),
+                                commit = GitCommitSummary(sha = "commit_edit_002")
+                            )
+                        )
+                    }
+                }
+                else -> error("Unexpected API call: ${method.name}")
+            }
+        } as GitHubApiService
+
+        val repository = GitHubPushRepository(
+            api = fakeApi,
+            safManager = SafFileManager(context),
+            dao = database.dao()
+        )
+
+        // 1. Fetch 0-byte empty file cleanly
+        val previewRes = repository.fetchRemoteFileTextPreview(
+            owner = "octocat",
+            repo = "file-z-demo",
+            path = "scripts/empty.py",
+            branch = "main"
+        )
+        assertTrue(previewRes.isSuccess)
+        val previewData = previewRes.getOrThrow()
+        assertEquals("", previewData.text)
+        assertEquals("sha_empty_001", previewData.sha)
+        assertEquals(0L, previewData.size)
+
+        // 2. Save edit returns updated SHA and updated size for consecutive edits
+        val newCode = "print('Hello GitHub')"
+        val editRes = repository.saveRemoteFileEdit(
+            owner = "octocat",
+            repo = "file-z-demo",
+            filePath = "scripts/empty.py",
+            content = newCode,
+            branch = "main",
+            commitMessage = "Add greeting",
+            existingSha = previewData.sha
+        )
+        assertTrue(editRes.isSuccess)
+        val editSuccess = editRes.getOrThrow()
+        assertEquals("scripts/empty.py", editSuccess.path)
+        assertEquals("sha_updated_002", editSuccess.updatedSha)
+        assertEquals(newCode.toByteArray(Charsets.UTF_8).size.toLong(), editSuccess.updatedSize)
+        assertEquals("commit_edit_002", editSuccess.commitSha)
+
+        // 3. 409 conflict surfaces friendly SHA conflict error
+        returnConflict = true
+        val conflictRes = repository.saveRemoteFileEdit(
+            owner = "octocat",
+            repo = "file-z-demo",
+            filePath = "scripts/empty.py",
+            content = "print('conflict')",
+            branch = "main",
+            commitMessage = "Conflicting update",
+            existingSha = "stale_sha"
+        )
+        assertTrue(conflictRes.isFailure)
+        val errMsg = conflictRes.exceptionOrNull()?.localizedMessage.orEmpty()
+        assertTrue(errMsg.contains("konflik SHA", ignoreCase = true))
     }
 }

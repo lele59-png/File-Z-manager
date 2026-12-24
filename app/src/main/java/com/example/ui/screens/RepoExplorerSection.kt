@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -108,7 +109,9 @@ fun RepoExplorerSection(
     onNavigateUp: () -> Boolean,
     onRefreshDir: () -> Unit,
     onOpenFilePreview: (GitHubContentItem) -> Unit,
+    onEditFile: (GitHubContentItem) -> Unit,
     onCloseFilePreview: () -> Unit,
+    onToggleFilePreviewEditMode: (Boolean) -> Unit,
     onUploadToLocation: (GitHubRepo, String, String) -> Unit,
     onCreateRemoteFolder: (folderName: String, initFileName: String, initContent: String, commitMessage: String) -> Unit,
     onCreateRemoteFile: (fileName: String, content: String, commitMessage: String) -> Unit,
@@ -935,6 +938,17 @@ fun RepoExplorerSection(
                                 }
                             } else {
                                 IconButton(
+                                    onClick = { onEditFile(item) },
+                                    modifier = Modifier.testTag("edit_remote_file_${item.name}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Edit kod ${item.name}",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
                                     onClick = { onOpenFileCommits(browsingRepo, uiState.browsingBranch, item.path) },
                                     modifier = Modifier.testTag("remote_file_commits_${item.name}")
                                 ) {
@@ -972,9 +986,12 @@ fun RepoExplorerSection(
             item = previewItem,
             content = uiState.remotePreviewContent,
             isEditable = uiState.remotePreviewIsEditable,
+            isEditing = uiState.remotePreviewEditMode,
+            editError = uiState.remotePreviewEditError,
             isLoading = uiState.isLoadingRemotePreview,
             isMutating = uiState.isMutatingRemote,
             onDismiss = onCloseFilePreview,
+            onToggleEditMode = onToggleFilePreviewEditMode,
             onOpenCommitHistory = {
                 uiState.browsingRepo?.let { repo ->
                     onOpenFileCommits(repo, uiState.browsingBranch, previewItem.path)

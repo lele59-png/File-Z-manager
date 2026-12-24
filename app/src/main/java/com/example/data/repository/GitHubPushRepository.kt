@@ -125,6 +125,19 @@ data class RepoStatisticsResult(
     val isTreeTruncated: Boolean
 )
 
+data class RemoteTextFileData(
+    val text: String,
+    val sha: String,
+    val size: Long
+)
+
+data class RemoteEditSuccess(
+    val path: String,
+    val updatedSha: String?,
+    val updatedSize: Long?,
+    val commitSha: String
+)
+
 class GitHubPushRepository(
     private val api: GitHubApiService,
     private val safManager: SafFileManager,
@@ -710,7 +723,7 @@ class GitHubPushRepository(
         repo: String,
         path: String,
         branch: String
-    ): Result<String> {
+    ): Result<RemoteTextFileData> {
         return runCatching {
             val response = api.getFileContent(owner, repo, encodeGitHubPath(path.trim('/')), branch)
             if (!response.isSuccessful) {
@@ -718,15 +731,22 @@ class GitHubPushRepository(
             }
             val item = response.body() ?: error("Fail kosong atau tidak ditemui.")
             if (item.size > 512 * 1024L) {
-                error("Fail terlalu besar untuk pratonton (${FormatUtils.formatBytes(item.size)}).")
+                error("Fail terlalu besar untuk pratonton & suntingan (${FormatUtils.formatBytes(item.size)}).")
+            }
+            if (item.size == 0L && item.content.isNullOrBlank()) {
+                return@runCatching RemoteTextFileData(text = "", sha = item.sha, size = 0L)
             }
             val encoded = item.content?.replace("\n", "")?.replace("\r", "")
                 ?: error("Kandungan fail tidak tersedia untuk pratonton teks.")
-            val bytes = Base64.decode(encoded, Base64.DEFAULT)
+            val bytes = if (encoded.isEmpty()) ByteArray(0) else Base64.decode(encoded, Base64.DEFAULT)
             if (bytes.any { it == 0.toByte() }) {
                 error("Fail binari / media (${FormatUtils.formatBytes(bytes.size.toLong())}). Pratonton teks tidak disokong.")
             }
-            String(bytes, Charsets.UTF_8)
+            RemoteTextFileData(
+                text = String(bytes, Charsets.UTF_8),
+                sha = item.sha,
+                size = item.size
+            )
         }
     }
 
@@ -1164,7 +1184,54 @@ class GitHubPushRepository(
         existingSha: String? = null,
         repoUrl: String = "https://github.com/$owner/$repo",
         isPrivate: Boolean = false
-    ): Result<String> {
+    ): Result<String> = saveRemoteFileInternal(
+        owner = owner,
+        repo = repo,
+        currentPath = currentPath,
+        rawFilePath = rawFilePath,
+        content = content,
+        branch = branch,
+        commitMessage = commitMessage,
+        existingSha = existingSha,
+        repoUrl = repoUrl,
+        isPrivate = isPrivate
+    ).map { it.path }
+
+    suspend fun saveRemoteFileEdit(
+        owner: String,
+        repo: String,
+        filePath: String,
+        content: String,
+        branch: String,
+        commitMessage: String = "",
+        existingSha: String,
+        repoUrl: String = "https://github.com/$owner/$repo",
+        isPrivate: Boolean = false
+    ): Result<RemoteEditSuccess> = saveRemoteFileInternal(
+        owner = owner,
+        repo = repo,
+        currentPath = "",
+        rawFilePath = filePath,
+        content = content,
+        branch = branch,
+        commitMessage = commitMessage,
+        existingSha = existingSha,
+        repoUrl = repoUrl,
+        isPrivate = isPrivate
+    )
+
+    private suspend fun saveRemoteFileInternal(
+        owner: String,
+        repo: String,
+        currentPath: String,
+        rawFilePath: String,
+        content: String,
+        branch: String,
+        commitMessage: String,
+        existingSha: String?,
+        repoUrl: String,
+        isPrivate: Boolean
+    ): Result<RemoteEditSuccess> {
         val repoFullName = "$owner/$repo"
         val cleanCurrent = FormatUtils.sanitizeRemotePrefix(currentPath)
         val cleanRelative = sanitizeStrictRemotePath(rawFilePath)
@@ -1201,13 +1268,18 @@ class GitHubPushRepository(
             )
             if (!response.isSuccessful) {
                 val baseErr = GitHubClient.parseErrorMessage(response)
+                if (response.code() == 409) {
+                    error("Fail telah berubah di GitHub (konflik SHA). Muat semula fail sebelum menyimpan. ($baseErr)")
+                }
                 if (response.code() == 422 && !isUpdate) {
                     error("Fail '$fullPath' mungkin sudah wujud pada branch '$targetBranch'. ($baseErr)")
                 }
                 error(baseErr)
             }
 
-            val commitSha = response.body()?.commit?.sha.orEmpty()
+            val body = response.body()
+            val commitSha = body?.commit?.sha.orEmpty()
+            val updatedContent = body?.content
             val historyId = dao.insertPushHistory(
                 PushHistoryEntity(
                     repoFullName = repoFullName,
@@ -1237,7 +1309,12 @@ class GitHubPushRepository(
                     )
                 )
             )
-            fullPath
+            RemoteEditSuccess(
+                path = fullPath,
+                updatedSha = updatedContent?.sha,
+                updatedSize = updatedContent?.size ?: contentBytes.size.toLong(),
+                commitSha = commitSha
+            )
         }.onFailure { err ->
             val msg = err.localizedMessage ?: "Gagal menyimpan fail ke GitHub."
             if (fullPath.isNotEmpty()) {

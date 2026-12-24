@@ -34,7 +34,10 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SpaceBar
 import androidx.compose.material.icons.rounded.WrapText
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,9 +53,11 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,7 +69,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -93,9 +100,12 @@ fun RemoteCodePreviewDialog(
     item: GitHubContentItem,
     content: String?,
     isEditable: Boolean,
+    isEditing: Boolean,
+    editError: String?,
     isLoading: Boolean,
     isMutating: Boolean,
     onDismiss: () -> Unit,
+    onToggleEditMode: (Boolean) -> Unit,
     onOpenCommitHistory: () -> Unit,
     onCopyCode: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
@@ -103,23 +113,67 @@ fun RemoteCodePreviewDialog(
     onRequestDelete: () -> Unit
 ) {
     var wrapLines by remember { mutableStateOf(false) }
-    var isEditing by remember(item.path) { mutableStateOf(false) }
-    var editedText by remember(item.path, content) { mutableStateOf(content.orEmpty()) }
+    var editorValue by remember(item.path) { mutableStateOf(TextFieldValue(content.orEmpty())) }
+    var lastSyncedContent by remember(item.path) { mutableStateOf<String?>(null) }
     var editCommitMsg by remember(item.path) { mutableStateOf("Update ${item.name} via File Z Manager") }
+    var showFindReplace by remember(item.path) { mutableStateOf(false) }
+    var findQuery by remember(item.path) { mutableStateOf("") }
+    var replaceText by remember(item.path) { mutableStateOf("") }
+    var findReplaceNote by remember(item.path) { mutableStateOf<String?>(null) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
+    var discardShouldCloseDialog by remember { mutableStateOf(false) }
+
     val rawText = content.orEmpty()
+    val editedText = editorValue.text
+    val hasUnsavedChanges = isEditing && editedText != rawText
+
+    LaunchedEffect(item.path, content) {
+        if (content != null && content != lastSyncedContent) {
+            editorValue = TextFieldValue(content)
+            lastSyncedContent = content
+            findReplaceNote = null
+        }
+    }
+
+    val activeText = if (isEditing) editedText else rawText
     val languageLabel = remember(item.name) { SyntaxHighlighter.detectLanguageLabel(item.name) }
     val highlighted = remember(rawText, item.name) {
         SyntaxHighlighter.highlight(rawText, item.name)
     }
-    val lineCount = remember(rawText) {
-        if (rawText.isEmpty()) 1 else rawText.count { it == '\n' } + 1
+    val lineCount = remember(activeText) {
+        if (activeText.isEmpty()) 1 else activeText.count { it == '\n' } + 1
     }
     val lineNumbersText = remember(lineCount) {
         (1..lineCount).joinToString("\n")
     }
 
+    val requestDismiss: () -> Unit = {
+        if (!isMutating) {
+            if (hasUnsavedChanges) {
+                discardShouldCloseDialog = true
+                showDiscardDialog = true
+            } else {
+                onDismiss()
+            }
+        }
+    }
+
+    val requestCancelEdit: () -> Unit = {
+        if (!isMutating) {
+            if (hasUnsavedChanges) {
+                discardShouldCloseDialog = false
+                showDiscardDialog = true
+            } else {
+                editorValue = TextFieldValue(rawText)
+                showFindReplace = false
+                findReplaceNote = null
+                onToggleEditMode(false)
+            }
+        }
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = requestDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Scaffold(
@@ -130,7 +184,8 @@ fun RemoteCodePreviewDialog(
                     ),
                     navigationIcon = {
                         IconButton(
-                            onClick = onDismiss,
+                            onClick = requestDismiss,
+                            enabled = !isMutating,
                             modifier = Modifier.testTag("code_preview_back_button")
                         ) {
                             Icon(
@@ -160,11 +215,16 @@ fun RemoteCodePreviewDialog(
                         if (!isLoading && isEditable) {
                             IconButton(
                                 onClick = {
-                                    if (!isEditing) {
-                                        editedText = rawText
+                                    if (isEditing) {
+                                        requestCancelEdit()
+                                    } else {
+                                        if (!hasUnsavedChanges) {
+                                            editorValue = TextFieldValue(rawText)
+                                        }
+                                        onToggleEditMode(true)
                                     }
-                                    isEditing = !isEditing
                                 },
+                                enabled = !isMutating,
                                 modifier = Modifier.testTag("code_preview_edit_toggle_button")
                             ) {
                                 Icon(
@@ -174,7 +234,18 @@ fun RemoteCodePreviewDialog(
                                 )
                             }
                         }
-                        if (repo != null) {
+                        if (!isEditing && item.htmlUrl != null) {
+                            IconButton(
+                                onClick = { onOpenUrl(item.htmlUrl) },
+                                modifier = Modifier.testTag("code_preview_open_github_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = "Buka di GitHub"
+                                )
+                            }
+                        }
+                        if (repo != null && !isEditing) {
                             IconButton(
                                 onClick = onOpenCommitHistory,
                                 modifier = Modifier.testTag("code_preview_history_button")
@@ -185,9 +256,9 @@ fun RemoteCodePreviewDialog(
                                 )
                             }
                         }
-                        if (!isLoading && rawText.isNotEmpty()) {
+                        if (!isLoading && activeText.isNotEmpty()) {
                             IconButton(
-                                onClick = { onCopyCode(if (isEditing) editedText else rawText) },
+                                onClick = { onCopyCode(activeText) },
                                 modifier = Modifier.testTag("code_preview_copy_button")
                             ) {
                                 Icon(
@@ -212,33 +283,40 @@ fun RemoteCodePreviewDialog(
                                 .padding(horizontal = 16.dp, vertical = 10.dp)
                         ) {
                             OutlinedButton(
-                                onClick = {
-                                    isEditing = false
-                                    editedText = rawText
-                                },
+                                onClick = requestCancelEdit,
                                 enabled = !isMutating,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
+                                    .testTag("code_preview_cancel_edit_button")
                             ) {
                                 Text("Batal", maxLines = 1)
                             }
                             Button(
-                                onClick = {
-                                    onSaveEdit(editedText, editCommitMsg)
-                                    isEditing = false
-                                },
+                                onClick = { onSaveEdit(editedText, editCommitMsg) },
                                 enabled = !isMutating,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
-                                    .weight(1.4f)
+                                    .weight(1.5f)
                                     .heightIn(min = 48.dp)
                                     .testTag("code_preview_save_edit_button")
                             ) {
-                                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                if (isMutating) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (isMutating) "Menyimpan..." else "Simpan ke GitHub", maxLines = 1)
+                                Text(
+                                    text = if (isMutating) "Menyimpan..." else "Simpan ke GitHub",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     } else {
@@ -258,29 +336,36 @@ fun RemoteCodePreviewDialog(
                                         .testTag("code_preview_footer_history_button")
                                 ) {
                                     Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Commit", maxLines = 1)
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("Commit", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            item.htmlUrl?.let { url ->
-                                OutlinedButton(
-                                    onClick = { onOpenUrl(url) },
+                            if (isEditable) {
+                                Button(
+                                    onClick = {
+                                        if (!hasUnsavedChanges) {
+                                            editorValue = TextFieldValue(rawText)
+                                        }
+                                        onToggleEditMode(true)
+                                    },
+                                    enabled = !isLoading,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .weight(1.25f)
                                         .heightIn(min = 48.dp)
+                                        .testTag("code_preview_footer_edit_button")
                                 ) {
-                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("GitHub", maxLines = 1)
+                                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("Edit Kod", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            Button(
+                            OutlinedButton(
                                 onClick = onRequestDelete,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
                                 ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -288,8 +373,8 @@ fun RemoteCodePreviewDialog(
                                     .testTag("code_preview_delete_button")
                             ) {
                                 Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Padam", maxLines = 1)
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("Padam", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -301,13 +386,15 @@ fun RemoteCodePreviewDialog(
                     .fillMaxSize()
                     .padding(innerPadding)
                     .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Metadata + Syntax controls strip
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                 ) {
                     FileTypeBadge(fileName = item.name, isDirectory = false)
                     MonoBadge(
@@ -316,8 +403,15 @@ fun RemoteCodePreviewDialog(
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                     MonoBadge(text = "$lineCount baris")
+                    MonoBadge(text = "${activeText.length} aksara")
                     MonoBadge(text = branch)
-                    Spacer(modifier = Modifier.weight(1f))
+                    if (hasUnsavedChanges) {
+                        MonoBadge(
+                            text = "Diubah",
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
                     FilterChip(
                         selected = wrapLines,
                         onClick = { wrapLines = !wrapLines },
@@ -325,25 +419,200 @@ fun RemoteCodePreviewDialog(
                             Icon(Icons.Rounded.WrapText, contentDescription = null, modifier = Modifier.size(15.dp))
                         },
                         label = { Text("Balut", style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.testTag("code_preview_wrap_chip")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("code_preview_wrap_chip")
                     )
                 }
 
                 // Syntax-highlighted code viewer OR editor surface
                 if (isEditing && !isLoading) {
+                    if (!editError.isNullOrBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("code_preview_edit_error_banner")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = editError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
+
+                    // Editor toolbar: Find/Replace, +2 Spaces indent, Revert
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        FilterChip(
+                            selected = showFindReplace,
+                            onClick = {
+                                showFindReplace = !showFindReplace
+                                findReplaceNote = null
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(15.dp))
+                            },
+                            label = { Text("Cari & Ganti", style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("code_editor_find_replace_toggle")
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val sel = editorValue.selection
+                                val start = minOf(sel.start, sel.end).coerceIn(0, editorValue.text.length)
+                                val end = maxOf(sel.start, sel.end).coerceIn(0, editorValue.text.length)
+                                val nextText = editorValue.text.replaceRange(start, end, "  ")
+                                editorValue = TextFieldValue(nextText, TextRange(start + 2))
+                            },
+                            enabled = !isMutating,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("code_editor_indent_button")
+                        ) {
+                            Icon(Icons.Rounded.SpaceBar, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("+2 Spasi", style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (hasUnsavedChanges) {
+                            OutlinedButton(
+                                onClick = {
+                                    editorValue = TextFieldValue(rawText)
+                                    findReplaceNote = null
+                                },
+                                enabled = !isMutating,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("code_editor_revert_button")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Set Semula", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    if (showFindReplace) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    OutlinedTextField(
+                                        value = findQuery,
+                                        onValueChange = {
+                                            findQuery = it
+                                            findReplaceNote = null
+                                        },
+                                        label = { Text("Cari") },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("code_editor_find_input")
+                                    )
+                                    OutlinedTextField(
+                                        value = replaceText,
+                                        onValueChange = { replaceText = it },
+                                        label = { Text("Ganti dengan") },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("code_editor_replace_input")
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = findReplaceNote ?: "Cari padanan tepat dalam kod.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        onClick = {
+                                            if (findQuery.isNotEmpty()) {
+                                                val occurrences = editorValue.text.split(findQuery).size - 1
+                                                if (occurrences > 0) {
+                                                    val replaced = editorValue.text.replace(findQuery, replaceText)
+                                                    editorValue = TextFieldValue(replaced, TextRange(replaced.length))
+                                                    findReplaceNote = "$occurrences padanan diganti."
+                                                } else {
+                                                    findReplaceNote = "Tiada padanan ditemui."
+                                                }
+                                            }
+                                        },
+                                        enabled = findQuery.isNotEmpty() && !isMutating,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("code_editor_replace_all_button")
+                                    ) {
+                                        Text("Ganti Semua", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = editCommitMsg,
                         onValueChange = { editCommitMsg = it },
                         label = { Text("Mesej Commit") },
                         singleLine = true,
+                        enabled = !isMutating,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("code_preview_edit_commit_input")
                     )
                     OutlinedTextField(
-                        value = editedText,
-                        onValueChange = { editedText = it },
+                        value = editorValue,
+                        onValueChange = { editorValue = it },
+                        enabled = !isMutating,
+                        placeholder = {
+                            Text(
+                                text = "Fail ini kosong. Taip atau tampal kod anda di sini...",
+                                color = ConsoleMuted,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily)
+                            )
+                        },
                         textStyle = MaterialTheme.typography.bodySmall.copy(
                             fontFamily = JetBrainsMonoFamily,
                             color = ConsoleText,
@@ -352,8 +621,10 @@ fun RemoteCodePreviewDialog(
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = ConsoleBackground,
                             unfocusedContainerColor = ConsoleBackground,
+                            disabledContainerColor = ConsoleBackground,
                             focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = ConsoleBorder
+                            unfocusedBorderColor = ConsoleBorder,
+                            cursorColor = ConsoleText
                         ),
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
@@ -381,6 +652,34 @@ fun RemoteCodePreviewDialog(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = ConsoleMuted
                                     )
+                                }
+                            }
+                        } else if (rawText.isEmpty()) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(20.dp)
+                                ) {
+                                    Text(
+                                        text = "Fail ini masih kosong (0 aksara).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ConsoleMuted
+                                    )
+                                    if (isEditable) {
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        Button(
+                                            onClick = {
+                                                editorValue = TextFieldValue("")
+                                                onToggleEditMode(true)
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Mula Tulis Kod")
+                                        }
+                                    }
                                 }
                             }
                         } else {
@@ -432,6 +731,47 @@ fun RemoteCodePreviewDialog(
                 }
             }
         }
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text("Buang Perubahan Kod?") },
+            text = {
+                Text("Anda mempunyai suntingan kod yang belum disimpan ke GitHub pada fail '${item.name}'. Teruskan membuang perubahan?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDiscardDialog = false
+                        editorValue = TextFieldValue(rawText)
+                        showFindReplace = false
+                        findReplaceNote = null
+                        onToggleEditMode(false)
+                        if (discardShouldCloseDialog) {
+                            onDismiss()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("code_editor_discard_confirm_button")
+                ) {
+                    Text("Buang")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDiscardDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Terus Edit")
+                }
+            }
+        )
     }
 }
 

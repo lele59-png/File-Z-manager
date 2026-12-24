@@ -209,6 +209,8 @@ data class FileZUiState(
     val remotePreviewItem: GitHubContentItem? = null,
     val remotePreviewContent: String? = null,
     val remotePreviewIsEditable: Boolean = false,
+    val remotePreviewEditMode: Boolean = false,
+    val remotePreviewEditError: String? = null,
     val isLoadingRemotePreview: Boolean = false,
 
     // GitHub Commit History Viewer (Repo or File)
@@ -1832,7 +1834,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openRemoteFilePreview(item: GitHubContentItem) {
+    fun openRemoteFilePreview(item: GitHubContentItem, startInEditMode: Boolean = false) {
         val repo = _uiState.value.browsingRepo ?: return
         val branch = _uiState.value.browsingBranch
         _uiState.update {
@@ -1840,29 +1842,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 remotePreviewItem = item,
                 remotePreviewContent = null,
                 remotePreviewIsEditable = false,
+                remotePreviewEditMode = false,
+                remotePreviewEditError = null,
                 isLoadingRemotePreview = true
             )
         }
         viewModelScope.launch {
             repository.fetchRemoteFileTextPreview(repo.owner.login, repo.name, item.path, branch)
-                .onSuccess { text ->
-                    _uiState.update {
-                        it.copy(
-                            remotePreviewContent = text,
+                .onSuccess { fileData ->
+                    _uiState.update { state ->
+                        if (state.remotePreviewItem?.path != item.path) return@update state
+                        state.copy(
+                            remotePreviewItem = item.copy(sha = fileData.sha, size = fileData.size),
+                            remotePreviewContent = fileData.text,
                             remotePreviewIsEditable = true,
+                            remotePreviewEditMode = startInEditMode,
+                            remotePreviewEditError = null,
                             isLoadingRemotePreview = false
                         )
                     }
                 }
                 .onFailure { err ->
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { state ->
+                        if (state.remotePreviewItem?.path != item.path) return@update state
+                        state.copy(
                             remotePreviewContent = err.localizedMessage ?: "Tidak dapat memaparkan pratonton fail ini.",
                             remotePreviewIsEditable = false,
+                            remotePreviewEditMode = false,
+                            remotePreviewEditError = null,
                             isLoadingRemotePreview = false
                         )
                     }
                 }
+        }
+    }
+
+    fun setRemotePreviewEditMode(editing: Boolean) {
+        _uiState.update {
+            it.copy(
+                remotePreviewEditMode = editing && it.remotePreviewIsEditable,
+                remotePreviewEditError = null
+            )
         }
     }
 
@@ -1872,6 +1892,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 remotePreviewItem = null,
                 remotePreviewContent = null,
                 remotePreviewIsEditable = false,
+                remotePreviewEditMode = false,
+                remotePreviewEditError = null,
                 isLoadingRemotePreview = false
             )
         }
@@ -2046,41 +2068,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val repo = state.browsingRepo ?: return
         val branch = state.browsingBranch.ifBlank { repo.defaultBranch.ifBlank { "main" } }
+        val latestSha = state.remotePreviewItem?.takeIf { it.path == item.path }?.sha ?: item.sha
         viewModelScope.launch {
-            _uiState.update { it.copy(isMutatingRemote = true, remoteError = null) }
-            repository.createOrUpdateRemoteFile(
+            _uiState.update {
+                it.copy(
+                    isMutatingRemote = true,
+                    remoteError = null,
+                    remotePreviewEditError = null
+                )
+            }
+            repository.saveRemoteFileEdit(
                 owner = repo.owner.login,
                 repo = repo.name,
-                currentPath = "",
-                rawFilePath = item.path,
+                filePath = item.path,
                 content = newContent,
                 branch = branch,
                 commitMessage = commitMessage,
-                existingSha = item.sha,
+                existingSha = latestSha,
                 repoUrl = repo.htmlUrl,
                 isPrivate = repo.private
             )
-                .onSuccess {
-                    _uiState.update {
-                        it.copy(
+                .onSuccess { editSuccess ->
+                    _uiState.update { current ->
+                        val updatedItem = if (current.remotePreviewItem?.path == item.path) {
+                            current.remotePreviewItem.copy(
+                                sha = editSuccess.updatedSha ?: current.remotePreviewItem.sha,
+                                size = editSuccess.updatedSize ?: current.remotePreviewItem.size
+                            )
+                        } else {
+                            current.remotePreviewItem
+                        }
+                        current.copy(
                             isMutatingRemote = false,
-                            remotePreviewContent = newContent
+                            remotePreviewItem = updatedItem,
+                            remotePreviewContent = newContent,
+                            remotePreviewEditMode = false,
+                            remotePreviewEditError = null
                         )
                     }
-                    emitToast("Fail '${item.name}' dikemas kini di GitHub!")
+                    emitToast("Kod '${item.name}' berjaya dikemas kini di GitHub!")
                     refreshRemoteDirectory()
-                    // Re-fetch updated file item metadata (new SHA) if still previewing
-                    repository.fetchRepoContents(repo.owner.login, repo.name, state.browsingPath, branch)
-                        .onSuccess { items ->
-                            val updated = items.firstOrNull { it.path == item.path }
-                            if (updated != null && _uiState.value.remotePreviewItem?.path == item.path) {
-                                _uiState.update { it.copy(remotePreviewItem = updated) }
+                    if (editSuccess.updatedSha == null) {
+                        repository.fetchRepoContents(repo.owner.login, repo.name, state.browsingPath, branch)
+                            .onSuccess { items ->
+                                val updated = items.firstOrNull { it.path == item.path }
+                                if (updated != null && _uiState.value.remotePreviewItem?.path == item.path) {
+                                    _uiState.update { it.copy(remotePreviewItem = updated) }
+                                }
                             }
-                        }
+                    }
                 }
                 .onFailure { err ->
                     val msg = err.localizedMessage ?: "Gagal mengemas kini fail di GitHub."
-                    _uiState.update { it.copy(isMutatingRemote = false, remoteError = msg) }
+                    _uiState.update {
+                        it.copy(
+                            isMutatingRemote = false,
+                            remoteError = msg,
+                            remotePreviewEditMode = true,
+                            remotePreviewEditError = msg
+                        )
+                    }
                     emitToast(msg)
                 }
         }
