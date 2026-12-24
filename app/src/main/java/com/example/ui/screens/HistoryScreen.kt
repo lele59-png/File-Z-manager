@@ -89,15 +89,21 @@ fun HistoryScreen(
     // 0 = Semua, 1 = Muat Naik, 2 = Padam, 3 = Gagal
     var filterTab by remember { mutableIntStateOf(0) }
 
+    val isWriteAction = { action: String ->
+        action == PushHistoryEntity.ACTION_UPLOAD ||
+            action == PushHistoryEntity.ACTION_CREATE_FILE ||
+            action == PushHistoryEntity.ACTION_CREATE_FOLDER ||
+            action == PushHistoryEntity.ACTION_EDIT_FILE
+    }
     val successCount = remember(history) { history.count { it.status == "SUCCESS" } }
-    val uploadCount = remember(history) { history.count { it.actionType == PushHistoryEntity.ACTION_UPLOAD } }
-    val deleteCount = remember(history) { history.count { it.actionType != PushHistoryEntity.ACTION_UPLOAD } }
+    val uploadCount = remember(history) { history.count { isWriteAction(it.actionType) } }
+    val deleteCount = remember(history) { history.count { !isWriteAction(it.actionType) } }
     val failedCount = remember(history) { history.count { it.status != "SUCCESS" } }
 
     val filteredHistory = remember(history, filterTab) {
         when (filterTab) {
-            1 -> history.filter { it.actionType == PushHistoryEntity.ACTION_UPLOAD }
-            2 -> history.filter { it.actionType != PushHistoryEntity.ACTION_UPLOAD }
+            1 -> history.filter { isWriteAction(it.actionType) }
+            2 -> history.filter { !isWriteAction(it.actionType) }
             3 -> history.filter { it.status != "SUCCESS" }
             else -> history
         }
@@ -335,7 +341,12 @@ private fun HistoryEntryCard(
     onDelete: () -> Unit
 ) {
     val isSuccess = entry.status == "SUCCESS"
-    val isDeleteAction = entry.actionType != PushHistoryEntity.ACTION_UPLOAD
+    val isDeleteAction = entry.actionType in setOf(
+        PushHistoryEntity.ACTION_DELETE_FILE,
+        PushHistoryEntity.ACTION_DELETE_FOLDER,
+        PushHistoryEntity.ACTION_DELETE_REPO,
+        PushHistoryEntity.ACTION_DELETE_LOCAL
+    )
     Surface(
         onClick = onInspectFiles,
         color = MaterialTheme.colorScheme.surfaceContainer,

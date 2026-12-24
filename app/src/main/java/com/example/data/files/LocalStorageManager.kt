@@ -291,20 +291,36 @@ class LocalStorageManager(private val context: Context) {
     suspend fun createFolder(parentDir: File, name: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val target = File(parentDir, name.trim())
-                if (target.exists()) error("Folder '$name' sudah wujud.")
-                if (!target.mkdirs()) error("Gagal mencipta folder '$name'. Pastikan kebenaran storan dibenarkan.")
+                val cleanPath = sanitizeLocalRelativePath(name)
+                    ?: error("Nama folder tidak sah.")
+                val target = File(parentDir, cleanPath)
+                if (target.exists()) error("Folder '$cleanPath' sudah wujud.")
+                if (!target.mkdirs()) error("Gagal mencipta folder '$cleanPath'. Pastikan kebenaran storan dibenarkan.")
             }
         }
 
     suspend fun createFile(parentDir: File, name: String, content: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val target = File(parentDir, name.trim())
-                if (target.exists()) error("Fail '$name' sudah wujud.")
+                val cleanPath = sanitizeLocalRelativePath(name)
+                    ?: error("Nama fail tidak sah.")
+                val target = File(parentDir, cleanPath)
+                if (target.exists()) error("Fail '$cleanPath' sudah wujud.")
+                val parent = target.parentFile
+                if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                    error("Gagal mencipta folder induk untuk '$cleanPath'.")
+                }
                 target.writeText(content, Charsets.UTF_8)
             }
         }
+
+    private fun sanitizeLocalRelativePath(raw: String): String? {
+        val normalized = raw.trim().replace('\\', '/').trim('/')
+        if (normalized.isEmpty()) return null
+        val segments = normalized.split('/')
+        if (segments.any { it.isBlank() || it == "." || it == ".." }) return null
+        return segments.joinToString("/")
+    }
 
     suspend fun renameFile(file: File, newName: String): Result<Unit> =
         withContext(Dispatchers.IO) {

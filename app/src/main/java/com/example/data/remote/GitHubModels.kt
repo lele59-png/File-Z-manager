@@ -126,7 +126,8 @@ data class CreateRefRequest(
 data class PutContentRequest(
     val message: String,
     val content: String,
-    val branch: String
+    val branch: String,
+    val sha: String? = null
 )
 
 @JsonClass(generateAdapter = true)

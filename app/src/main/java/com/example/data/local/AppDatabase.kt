@@ -44,6 +44,9 @@ data class PushHistoryEntity(
 ) {
     companion object {
         const val ACTION_UPLOAD = "UPLOAD"
+        const val ACTION_CREATE_FILE = "CREATE_FILE"
+        const val ACTION_CREATE_FOLDER = "CREATE_FOLDER"
+        const val ACTION_EDIT_FILE = "EDIT_FILE"
         const val ACTION_DELETE_FILE = "DELETE_FILE"
         const val ACTION_DELETE_FOLDER = "DELETE_FOLDER"
         const val ACTION_DELETE_REPO = "DELETE_REPO"

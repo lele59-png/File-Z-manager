@@ -259,14 +259,32 @@ class SafFileManager(private val context: Context) {
     suspend fun createFolder(treeUri: Uri, parentDocId: String, name: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-                val created = DocumentsContract.createDocument(
-                    resolver,
-                    parentUri,
-                    DocumentsContract.Document.MIME_TYPE_DIR,
-                    name.trim()
-                ) ?: error("Tidak dapat mencipta folder '$name'. Pastikan kebenaran tulis dibenarkan.")
-                check(created.toString().isNotEmpty())
+                val segments = parseSafRelativeSegments(name)
+                    ?: error("Nama folder tidak sah.")
+                var currentParentId = parentDocId
+                segments.forEachIndexed { idx, segment ->
+                    val existing = listChildren(treeUri, currentParentId, "", FileSortOption.NAME)
+                        .firstOrNull { it.name.equals(segment, ignoreCase = false) }
+                    currentParentId = when {
+                        existing != null && existing.isDirectory -> {
+                            if (idx == segments.lastIndex) {
+                                error("Folder '$segment' sudah wujud.")
+                            }
+                            existing.documentId
+                        }
+                        existing != null -> error("'$segment' sudah wujud sebagai fail.")
+                        else -> {
+                            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentParentId)
+                            val createdUri = DocumentsContract.createDocument(
+                                resolver,
+                                parentUri,
+                                DocumentsContract.Document.MIME_TYPE_DIR,
+                                segment
+                            ) ?: error("Tidak dapat mencipta folder '$segment'. Pastikan kebenaran tulis dibenarkan.")
+                            DocumentsContract.getDocumentId(createdUri)
+                        }
+                    }
+                }
             }
         }
 
@@ -277,17 +295,53 @@ class SafFileManager(private val context: Context) {
         content: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-            val trimmed = name.trim()
-            val mime = guessMimeType(trimmed)
-            val docUri = DocumentsContract.createDocument(resolver, parentUri, mime, trimmed)
-                ?: error("Tidak dapat mencipta fail '$trimmed'. Pastikan kebenaran tulis dibenarkan.")
+            val segments = parseSafRelativeSegments(name)
+                ?: error("Nama fail tidak sah.")
+            var currentParentId = parentDocId
+            if (segments.size > 1) {
+                for (folderSegment in segments.dropLast(1)) {
+                    val existing = listChildren(treeUri, currentParentId, "", FileSortOption.NAME)
+                        .firstOrNull { it.name.equals(folderSegment, ignoreCase = false) }
+                    currentParentId = when {
+                        existing != null && existing.isDirectory -> existing.documentId
+                        existing != null -> error("'$folderSegment' sudah wujud sebagai fail.")
+                        else -> {
+                            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentParentId)
+                            val createdDirUri = DocumentsContract.createDocument(
+                                resolver,
+                                parentUri,
+                                DocumentsContract.Document.MIME_TYPE_DIR,
+                                folderSegment
+                            ) ?: error("Tidak dapat mencipta folder '$folderSegment'.")
+                            DocumentsContract.getDocumentId(createdDirUri)
+                        }
+                    }
+                }
+            }
+            val fileName = segments.last()
+            val existingFile = listChildren(treeUri, currentParentId, "", FileSortOption.NAME)
+                .firstOrNull { it.name.equals(fileName, ignoreCase = false) }
+            if (existingFile != null) {
+                error("Fail '$fileName' sudah wujud.")
+            }
+            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentParentId)
+            val mime = guessMimeType(fileName)
+            val docUri = DocumentsContract.createDocument(resolver, parentUri, mime, fileName)
+                ?: error("Tidak dapat mencipta fail '$fileName'. Pastikan kebenaran tulis dibenarkan.")
             if (content.isNotEmpty()) {
                 resolver.openOutputStream(docUri, "wt")?.use { out ->
                     out.write(content.toByteArray(Charsets.UTF_8))
                 }
             }
         }
+    }
+
+    private fun parseSafRelativeSegments(raw: String): List<String>? {
+        val normalized = raw.trim().replace('\\', '/').trim('/')
+        if (normalized.isEmpty()) return null
+        val segments = normalized.split('/')
+        if (segments.any { it.isBlank() || it == "." || it == ".." }) return null
+        return segments
     }
 
     suspend fun renameNode(treeUri: Uri, node: SafNode, newName: String): Result<Unit> =

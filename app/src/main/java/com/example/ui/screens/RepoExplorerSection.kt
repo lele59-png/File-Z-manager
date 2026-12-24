@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,12 +33,16 @@ import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -105,6 +110,9 @@ fun RepoExplorerSection(
     onOpenFilePreview: (GitHubContentItem) -> Unit,
     onCloseFilePreview: () -> Unit,
     onUploadToLocation: (GitHubRepo, String, String) -> Unit,
+    onCreateRemoteFolder: (folderName: String, initFileName: String, initContent: String, commitMessage: String) -> Unit,
+    onCreateRemoteFile: (fileName: String, content: String, commitMessage: String) -> Unit,
+    onUpdateRemoteFile: (item: GitHubContentItem, newContent: String, commitMessage: String) -> Unit,
     onDeleteFile: (GitHubContentItem) -> Unit,
     onDeleteFolder: (GitHubContentItem) -> Unit,
     onDeleteRepo: (GitHubRepo) -> Unit,
@@ -130,8 +138,13 @@ fun RepoExplorerSection(
     var deleteRepoConfirmText by remember { mutableStateOf("") }
     var showBranchMenu by remember { mutableStateOf(false) }
     var showCreateRepoSheet by remember { mutableStateOf(false) }
+    var showCreateRemoteFolderDialog by remember { mutableStateOf(false) }
+    var showCreateRemoteFileDialog by remember { mutableStateOf(false) }
 
     val browsingRepo = uiState.browsingRepo
+    var showGitkeepPlaceholder by remember(browsingRepo?.id, uiState.browsingPath) {
+        mutableStateOf(false)
+    }
 
     if (browsingRepo != null) {
         BackHandler {
@@ -639,6 +652,39 @@ fun RepoExplorerSection(
                             }
                         }
 
+                        // Create Folder / Create File directly in GitHub repo/path
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = { showCreateRemoteFolderDialog = true },
+                                enabled = !uiState.isMutatingRemote,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("github_create_folder_button")
+                            ) {
+                                Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Folder Kosong", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = { showCreateRemoteFileDialog = true },
+                                enabled = !uiState.isMutatingRemote,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("github_create_file_button")
+                            ) {
+                                Icon(Icons.Rounded.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("+ Fail", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+
                         // Clickable Breadcrumbs
                         val segments = remember(uiState.browsingPath) {
                             uiState.browsingPath.trim('/').split('/').filter { it.isNotEmpty() }
@@ -726,7 +772,18 @@ fun RepoExplorerSection(
                 }
             }
 
-            if (!uiState.isLoadingRemote && uiState.remoteItems.isEmpty() && uiState.remoteError == null) {
+            val placeholderOnlyItem = if (uiState.browsingPath.isNotBlank() && uiState.remoteItems.size == 1) {
+                uiState.remoteItems.firstOrNull()?.takeIf {
+                    it.type == "file" && (it.name == ".gitkeep" || it.name == ".keep") && it.size == 0L
+                }
+            } else {
+                null
+            }
+            val showEmptyRemoteCard = !uiState.isLoadingRemote &&
+                uiState.remoteError == null &&
+                (uiState.remoteItems.isEmpty() || (placeholderOnlyItem != null && !showGitkeepPlaceholder))
+
+            if (showEmptyRemoteCard) {
                 item {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -751,14 +808,83 @@ fun RepoExplorerSection(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Tekan 'Upload ke Repo' untuk memuat naik fail atau folder tempatan ke sini.",
+                                text = if (placeholderOnlyItem != null) {
+                                    "Folder kosong di GitHub ini dijaga menggunakan fail penanda tersembunyi (${placeholderOnlyItem.name})."
+                                } else {
+                                    "Cipta folder kosong atau fail baharu terus di GitHub, atau upload dari storan tempatan."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showCreateRemoteFolderDialog = true },
+                                    enabled = !uiState.isMutatingRemote,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("github_empty_create_folder_button")
+                                ) {
+                                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Folder Kosong", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Button(
+                                    onClick = { showCreateRemoteFileDialog = true },
+                                    enabled = !uiState.isMutatingRemote,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("github_empty_create_file_button")
+                                ) {
+                                    Icon(Icons.Rounded.NoteAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("+ Fail", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (placeholderOnlyItem != null) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                TextButton(
+                                    onClick = { showGitkeepPlaceholder = true },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("github_reveal_gitkeep_button")
+                                ) {
+                                    Text("Papar fail penanda (${placeholderOnlyItem.name})")
+                                }
+                            }
                         }
                     }
                 }
             } else {
+                if (placeholderOnlyItem != null && showGitkeepPlaceholder) {
+                    item {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Memaparkan penanda folder kosong (${placeholderOnlyItem.name})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { showGitkeepPlaceholder = false },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Sembunyi")
+                            }
+                        }
+                    }
+                }
                 items(uiState.remoteItems, key = { it.path }) { item ->
                     val isDir = item.type == "dir"
                     Surface(
@@ -845,7 +971,9 @@ fun RepoExplorerSection(
             branch = uiState.browsingBranch,
             item = previewItem,
             content = uiState.remotePreviewContent,
+            isEditable = uiState.remotePreviewIsEditable,
             isLoading = uiState.isLoadingRemotePreview,
+            isMutating = uiState.isMutatingRemote,
             onDismiss = onCloseFilePreview,
             onOpenCommitHistory = {
                 uiState.browsingRepo?.let { repo ->
@@ -854,6 +982,9 @@ fun RepoExplorerSection(
             },
             onCopyCode = onCopyText,
             onOpenUrl = onOpenUrl,
+            onSaveEdit = { newContent, msg ->
+                onUpdateRemoteFile(previewItem, newContent, msg)
+            },
             onRequestDelete = {
                 onCloseFilePreview()
                 pendingDeleteItem = previewItem
@@ -1050,6 +1181,261 @@ fun RepoExplorerSection(
             }
         }
     }
+    if (showCreateRemoteFolderDialog && browsingRepo != null) {
+        CreateRemoteFolderDialog(
+            repoName = browsingRepo.fullName,
+            branch = uiState.browsingBranch,
+            currentPath = uiState.browsingPath,
+            onDismiss = { showCreateRemoteFolderDialog = false },
+            onConfirm = { folderName, initFile, initContent, commitMsg ->
+                showCreateRemoteFolderDialog = false
+                onCreateRemoteFolder(folderName, initFile, initContent, commitMsg)
+            }
+        )
+    }
+
+    if (showCreateRemoteFileDialog && browsingRepo != null) {
+        CreateRemoteFileDialog(
+            repoName = browsingRepo.fullName,
+            branch = uiState.browsingBranch,
+            currentPath = uiState.browsingPath,
+            onDismiss = { showCreateRemoteFileDialog = false },
+            onConfirm = { fileName, content, commitMsg ->
+                showCreateRemoteFileDialog = false
+                onCreateRemoteFile(fileName, content, commitMsg)
+            }
+        )
+    }
+}
+
+@Composable
+private fun CreateRemoteFolderDialog(
+    repoName: String,
+    branch: String,
+    currentPath: String,
+    onDismiss: () -> Unit,
+    onConfirm: (folderName: String, initFileName: String, initContent: String, commitMessage: String) -> Unit
+) {
+    var folderName by remember { mutableStateOf("") }
+    var showAdvanced by remember { mutableStateOf(false) }
+    var initFileName by remember { mutableStateOf(".gitkeep") }
+    var initContent by remember { mutableStateOf("") }
+    var commitMessage by remember { mutableStateOf("") }
+
+    val baseDisplay = if (currentPath.isBlank()) "/" else "/$currentPath/"
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.CreateNewFolder,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text("Cipta Folder Kosong di GitHub") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = "$repoName ($branch) · $baseDisplay",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                OutlinedTextField(
+                    value = folderName,
+                    onValueChange = { folderName = it },
+                    label = { Text("Nama atau Laluan Folder") },
+                    placeholder = { Text("cth. folder-kosong atau src/utils") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("github_create_folder_name_input")
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Folder kosong di GitHub dicipta dengan fail penanda .gitkeep automatik supaya folder wujud dan kekal kosong.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+                TextButton(
+                    onClick = { showAdvanced = !showAdvanced },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("github_create_folder_advanced_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(if (showAdvanced) "Sembunyikan Tetapan Lanjutan" else "Tetapan Lanjutan (Pilihan)")
+                }
+                AnimatedVisibility(visible = showAdvanced) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = initFileName,
+                            onValueChange = { initFileName = it },
+                            label = { Text("Fail Pemula dalam Folder") },
+                            placeholder = { Text(".gitkeep atau README.md") },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("github_create_folder_init_file_input")
+                        )
+                        OutlinedTextField(
+                            value = initContent,
+                            onValueChange = { initContent = it },
+                            label = { Text("Kandungan Fail Pemula (pilihan)") },
+                            minLines = 2,
+                            maxLines = 5,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("github_create_folder_content_input")
+                        )
+                        OutlinedTextField(
+                            value = commitMessage,
+                            onValueChange = { commitMessage = it },
+                            label = { Text("Mesej Commit (pilihan)") },
+                            placeholder = { Text("Create folder ${folderName.trim().ifBlank { "..." }}") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("github_create_folder_commit_input")
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(
+                        folderName.trim(),
+                        initFileName.trim().ifBlank { ".gitkeep" },
+                        initContent,
+                        commitMessage.trim()
+                    )
+                },
+                enabled = folderName.trim().isNotEmpty(),
+                modifier = Modifier.testTag("github_create_folder_confirm_button")
+            ) {
+                Text("Cipta Folder Kosong")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal")
+            }
+        }
+    )
+}
+
+@Composable
+private fun CreateRemoteFileDialog(
+    repoName: String,
+    branch: String,
+    currentPath: String,
+    onDismiss: () -> Unit,
+    onConfirm: (fileName: String, content: String, commitMessage: String) -> Unit
+) {
+    var fileName by remember { mutableStateOf("") }
+    var fileContent by remember { mutableStateOf("") }
+    var commitMessage by remember { mutableStateOf("") }
+
+    val baseDisplay = if (currentPath.isBlank()) "/" else "/$currentPath/"
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.NoteAdd,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text("Cipta Fail di GitHub") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = "$repoName ($branch) · $baseDisplay",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                OutlinedTextField(
+                    value = fileName,
+                    onValueChange = { fileName = it },
+                    label = { Text("Nama Fail atau Laluan Relatif") },
+                    placeholder = { Text("cth. main.py atau docs/README.md") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("github_create_file_name_input")
+                )
+                OutlinedTextField(
+                    value = fileContent,
+                    onValueChange = { fileContent = it },
+                    label = { Text("Kandungan Fail (pilihan)") },
+                    placeholder = { Text("Biarkan kosong untuk fail 0 B, atau tulis kod di sini...") },
+                    minLines = 4,
+                    maxLines = 8,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("github_create_file_content_input")
+                )
+                OutlinedTextField(
+                    value = commitMessage,
+                    onValueChange = { commitMessage = it },
+                    label = { Text("Mesej Commit (pilihan)") },
+                    placeholder = { Text("Create ${fileName.trim().ifBlank { "file" }}") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("github_create_file_commit_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(fileName.trim(), fileContent, commitMessage.trim())
+                },
+                enabled = fileName.trim().isNotEmpty(),
+                modifier = Modifier.testTag("github_create_file_confirm_button")
+            ) {
+                Text("Cipta Fail")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal")
+            }
+        }
+    )
 }
 
 @Composable

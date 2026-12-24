@@ -15,6 +15,9 @@ object LogExporter {
 
     fun formatActionLabel(actionType: String): String {
         return when (actionType) {
+            PushHistoryEntity.ACTION_CREATE_FILE -> "CIPTA FAIL GITHUB"
+            PushHistoryEntity.ACTION_CREATE_FOLDER -> "CIPTA FOLDER GITHUB"
+            PushHistoryEntity.ACTION_EDIT_FILE -> "KEMAS KINI FAIL GITHUB"
             PushHistoryEntity.ACTION_DELETE_FILE -> "PADAM FAIL GITHUB"
             PushHistoryEntity.ACTION_DELETE_FOLDER -> "PADAM FOLDER GITHUB"
             PushHistoryEntity.ACTION_DELETE_REPO -> "PADAM REPO GITHUB"

@@ -1153,6 +1153,255 @@ class GitHubPushRepository(
         }
     }
 
+    suspend fun createOrUpdateRemoteFile(
+        owner: String,
+        repo: String,
+        currentPath: String,
+        rawFilePath: String,
+        content: String,
+        branch: String,
+        commitMessage: String = "",
+        existingSha: String? = null,
+        repoUrl: String = "https://github.com/$owner/$repo",
+        isPrivate: Boolean = false
+    ): Result<String> {
+        val repoFullName = "$owner/$repo"
+        val cleanCurrent = FormatUtils.sanitizeRemotePrefix(currentPath)
+        val cleanRelative = sanitizeStrictRemotePath(rawFilePath)
+        val fullPath = listOf(cleanCurrent, cleanRelative)
+            .filter { it.isNotEmpty() }
+            .joinToString("/")
+        val isUpdate = !existingSha.isNullOrBlank()
+        val actionType = if (isUpdate) PushHistoryEntity.ACTION_EDIT_FILE else PushHistoryEntity.ACTION_CREATE_FILE
+        val finalCommitMessage = commitMessage.trim().ifEmpty {
+            if (isUpdate) "Update $fullPath via File Z Manager" else "Create $fullPath via File Z Manager"
+        }
+        val contentBytes = content.toByteArray(Charsets.UTF_8)
+
+        return runCatching {
+            if (cleanRelative.isEmpty()) {
+                error("Nama fail tidak sah. Elakkan aksara '.' atau '..'.")
+            }
+            if (contentBytes.size.toLong() > MAX_SINGLE_FILE_BYTES) {
+                error("Fail melebihi had saiz muat naik (${FormatUtils.formatBytes(MAX_SINGLE_FILE_BYTES)}).")
+            }
+
+            val targetBranch = branch.trim().ifEmpty { "main" }
+            val encodedBase64 = Base64.encodeToString(contentBytes, Base64.NO_WRAP)
+            val response = api.putFileContent(
+                owner = owner,
+                repo = repo,
+                path = encodeGitHubPath(fullPath),
+                body = PutContentRequest(
+                    message = finalCommitMessage,
+                    content = encodedBase64,
+                    branch = targetBranch,
+                    sha = existingSha
+                )
+            )
+            if (!response.isSuccessful) {
+                val baseErr = GitHubClient.parseErrorMessage(response)
+                if (response.code() == 422 && !isUpdate) {
+                    error("Fail '$fullPath' mungkin sudah wujud pada branch '$targetBranch'. ($baseErr)")
+                }
+                error(baseErr)
+            }
+
+            val commitSha = response.body()?.commit?.sha.orEmpty()
+            val historyId = dao.insertPushHistory(
+                PushHistoryEntity(
+                    repoFullName = repoFullName,
+                    repoUrl = repoUrl,
+                    branch = targetBranch,
+                    commitSha = commitSha,
+                    commitMessage = finalCommitMessage,
+                    isNewRepo = false,
+                    isPrivate = isPrivate,
+                    fileCount = 1,
+                    totalBytes = contentBytes.size.toLong(),
+                    skippedCount = 0,
+                    sourceFolderName = fullPath,
+                    status = "SUCCESS",
+                    actionType = actionType
+                )
+            )
+            dao.insertPushFileLogs(
+                listOf(
+                    PushFileLogEntity(
+                        historyId = historyId,
+                        relativePath = fullPath,
+                        sizeBytes = contentBytes.size.toLong(),
+                        blobSha = commitSha,
+                        status = "SUCCESS",
+                        detailMessage = if (isUpdate) "Dikemas kini di GitHub" else "Dicipta di GitHub"
+                    )
+                )
+            )
+            fullPath
+        }.onFailure { err ->
+            val msg = err.localizedMessage ?: "Gagal menyimpan fail ke GitHub."
+            if (fullPath.isNotEmpty()) {
+                val historyId = dao.insertPushHistory(
+                    PushHistoryEntity(
+                        repoFullName = repoFullName,
+                        repoUrl = repoUrl,
+                        branch = branch.ifBlank { "main" },
+                        commitSha = "",
+                        commitMessage = finalCommitMessage,
+                        isNewRepo = false,
+                        isPrivate = isPrivate,
+                        fileCount = 0,
+                        totalBytes = contentBytes.size.toLong(),
+                        skippedCount = 0,
+                        sourceFolderName = fullPath,
+                        status = "FAILED",
+                        errorMessage = msg,
+                        actionType = actionType
+                    )
+                )
+                dao.insertPushFileLogs(
+                    listOf(
+                        PushFileLogEntity(
+                            historyId = historyId,
+                            relativePath = fullPath,
+                            sizeBytes = contentBytes.size.toLong(),
+                            status = "FAILED",
+                            detailMessage = msg
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun createRemoteFolder(
+        owner: String,
+        repo: String,
+        currentPath: String,
+        rawFolderName: String,
+        rawInitFileName: String = ".gitkeep",
+        initContent: String = "",
+        branch: String,
+        commitMessage: String = "",
+        repoUrl: String = "https://github.com/$owner/$repo",
+        isPrivate: Boolean = false
+    ): Result<String> {
+        val repoFullName = "$owner/$repo"
+        val cleanCurrent = FormatUtils.sanitizeRemotePrefix(currentPath)
+        val cleanFolder = sanitizeStrictRemotePath(rawFolderName)
+        val cleanInitFile = sanitizeStrictRemotePath(rawInitFileName.ifBlank { ".gitkeep" })
+            .substringAfterLast('/')
+            .ifBlank { ".gitkeep" }
+        val folderPath = listOf(cleanCurrent, cleanFolder)
+            .filter { it.isNotEmpty() }
+            .joinToString("/")
+        val fullInitPath = if (folderPath.isNotEmpty()) "$folderPath/$cleanInitFile" else ""
+        val finalCommitMessage = commitMessage.trim().ifEmpty {
+            "Create folder $folderPath via File Z Manager"
+        }
+        val contentBytes = initContent.toByteArray(Charsets.UTF_8)
+
+        return runCatching {
+            if (cleanFolder.isEmpty()) {
+                error("Nama folder tidak sah. Elakkan aksara '.' atau '..'.")
+            }
+
+            val targetBranch = branch.trim().ifEmpty { "main" }
+            val encodedBase64 = Base64.encodeToString(contentBytes, Base64.NO_WRAP)
+            val response = api.putFileContent(
+                owner = owner,
+                repo = repo,
+                path = encodeGitHubPath(fullInitPath),
+                body = PutContentRequest(
+                    message = finalCommitMessage,
+                    content = encodedBase64,
+                    branch = targetBranch,
+                    sha = null
+                )
+            )
+            if (!response.isSuccessful) {
+                val baseErr = GitHubClient.parseErrorMessage(response)
+                if (response.code() == 422) {
+                    error("Folder atau fail '$fullInitPath' mungkin sudah wujud pada branch '$targetBranch'. ($baseErr)")
+                }
+                error(baseErr)
+            }
+
+            val commitSha = response.body()?.commit?.sha.orEmpty()
+            val historyId = dao.insertPushHistory(
+                PushHistoryEntity(
+                    repoFullName = repoFullName,
+                    repoUrl = repoUrl,
+                    branch = targetBranch,
+                    commitSha = commitSha,
+                    commitMessage = finalCommitMessage,
+                    isNewRepo = false,
+                    isPrivate = isPrivate,
+                    fileCount = 1,
+                    totalBytes = contentBytes.size.toLong(),
+                    skippedCount = 0,
+                    sourceFolderName = folderPath,
+                    status = "SUCCESS",
+                    actionType = PushHistoryEntity.ACTION_CREATE_FOLDER
+                )
+            )
+            dao.insertPushFileLogs(
+                listOf(
+                    PushFileLogEntity(
+                        historyId = historyId,
+                        relativePath = fullInitPath,
+                        sizeBytes = contentBytes.size.toLong(),
+                        blobSha = commitSha,
+                        status = "SUCCESS",
+                        detailMessage = "Folder '$folderPath' dicipta di GitHub"
+                    )
+                )
+            )
+            folderPath
+        }.onFailure { err ->
+            val msg = err.localizedMessage ?: "Gagal mencipta folder di GitHub."
+            if (fullInitPath.isNotEmpty()) {
+                val historyId = dao.insertPushHistory(
+                    PushHistoryEntity(
+                        repoFullName = repoFullName,
+                        repoUrl = repoUrl,
+                        branch = branch.ifBlank { "main" },
+                        commitSha = "",
+                        commitMessage = finalCommitMessage,
+                        isNewRepo = false,
+                        isPrivate = isPrivate,
+                        fileCount = 0,
+                        totalBytes = contentBytes.size.toLong(),
+                        skippedCount = 0,
+                        sourceFolderName = folderPath,
+                        status = "FAILED",
+                        errorMessage = msg,
+                        actionType = PushHistoryEntity.ACTION_CREATE_FOLDER
+                    )
+                )
+                dao.insertPushFileLogs(
+                    listOf(
+                        PushFileLogEntity(
+                            historyId = historyId,
+                            relativePath = fullInitPath,
+                            sizeBytes = contentBytes.size.toLong(),
+                            status = "FAILED",
+                            detailMessage = msg
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    private fun sanitizeStrictRemotePath(raw: String): String {
+        val cleaned = raw.trim().replace('\\', '/').trim('/')
+        if (cleaned.isEmpty()) return ""
+        val segments = cleaned.split('/').map { it.trim() }
+        if (segments.any { it.isEmpty() || it == "." || it == ".." }) return ""
+        return segments.joinToString("/")
+    }
+
     companion object {
         // 35 MB safe mobile limit per blob (GitHub API base64 adds ~33% overhead)
         const val MAX_SINGLE_FILE_BYTES = 35L * 1024L * 1024L

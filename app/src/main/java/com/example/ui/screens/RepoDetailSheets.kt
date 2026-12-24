@@ -29,9 +29,11 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.WrapText
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,6 +45,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -88,14 +92,20 @@ fun RemoteCodePreviewDialog(
     branch: String,
     item: GitHubContentItem,
     content: String?,
+    isEditable: Boolean,
     isLoading: Boolean,
+    isMutating: Boolean,
     onDismiss: () -> Unit,
     onOpenCommitHistory: () -> Unit,
     onCopyCode: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onSaveEdit: (newContent: String, commitMessage: String) -> Unit,
     onRequestDelete: () -> Unit
 ) {
     var wrapLines by remember { mutableStateOf(false) }
+    var isEditing by remember(item.path) { mutableStateOf(false) }
+    var editedText by remember(item.path, content) { mutableStateOf(content.orEmpty()) }
+    var editCommitMsg by remember(item.path) { mutableStateOf("Update ${item.name} via File Z Manager") }
     val rawText = content.orEmpty()
     val languageLabel = remember(item.name) { SyntaxHighlighter.detectLanguageLabel(item.name) }
     val highlighted = remember(rawText, item.name) {
@@ -147,6 +157,23 @@ fun RemoteCodePreviewDialog(
                         }
                     },
                     actions = {
+                        if (!isLoading && isEditable) {
+                            IconButton(
+                                onClick = {
+                                    if (!isEditing) {
+                                        editedText = rawText
+                                    }
+                                    isEditing = !isEditing
+                                },
+                                modifier = Modifier.testTag("code_preview_edit_toggle_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = if (isEditing) "Batal edit" else "Edit fail",
+                                    tint = if (isEditing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
                         if (repo != null) {
                             IconButton(
                                 onClick = onOpenCommitHistory,
@@ -160,7 +187,7 @@ fun RemoteCodePreviewDialog(
                         }
                         if (!isLoading && rawText.isNotEmpty()) {
                             IconButton(
-                                onClick = { onCopyCode(rawText) },
+                                onClick = { onCopyCode(if (isEditing) editedText else rawText) },
                                 modifier = Modifier.testTag("code_preview_copy_button")
                             ) {
                                 Icon(
@@ -177,54 +204,93 @@ fun RemoteCodePreviewDialog(
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                    ) {
-                        if (repo != null) {
-                            OutlinedButton(
-                                onClick = onOpenCommitHistory,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("code_preview_footer_history_button")
-                            ) {
-                                Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Commit", maxLines = 1)
-                            }
-                        }
-                        item.htmlUrl?.let { url ->
-                            OutlinedButton(
-                                onClick = { onOpenUrl(url) },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("GitHub", maxLines = 1)
-                            }
-                        }
-                        Button(
-                            onClick = onRequestDelete,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.error,
-                                contentColor = MaterialTheme.colorScheme.onError
-                            ),
-                            shape = RoundedCornerShape(12.dp),
+                    if (isEditing) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("code_preview_delete_button")
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
                         ) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Padam", maxLines = 1)
+                            OutlinedButton(
+                                onClick = {
+                                    isEditing = false
+                                    editedText = rawText
+                                },
+                                enabled = !isMutating,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("Batal", maxLines = 1)
+                            }
+                            Button(
+                                onClick = {
+                                    onSaveEdit(editedText, editCommitMsg)
+                                    isEditing = false
+                                },
+                                enabled = !isMutating,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1.4f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("code_preview_save_edit_button")
+                            ) {
+                                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (isMutating) "Menyimpan..." else "Simpan ke GitHub", maxLines = 1)
+                            }
+                        }
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            if (repo != null) {
+                                OutlinedButton(
+                                    onClick = onOpenCommitHistory,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("code_preview_footer_history_button")
+                                ) {
+                                    Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Commit", maxLines = 1)
+                                }
+                            }
+                            item.htmlUrl?.let { url ->
+                                OutlinedButton(
+                                    onClick = { onOpenUrl(url) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("GitHub", maxLines = 1)
+                                }
+                            }
+                            Button(
+                                onClick = onRequestDelete,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("code_preview_delete_button")
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Padam", maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -263,70 +329,103 @@ fun RemoteCodePreviewDialog(
                     )
                 }
 
-                // Syntax-highlighted code viewer surface
-                Surface(
-                    color = ConsoleBackground,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, ConsoleBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .testTag("syntax_highlighted_code_surface")
-                ) {
-                    if (isLoading) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(color = ConsoleText)
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = "Memuatkan & menyerlahkan sintaks...",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = ConsoleMuted
-                                )
-                            }
-                        }
-                    } else {
-                        val vScroll = rememberScrollState()
-                        val hScroll = rememberScrollState()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(vScroll)
-                                .padding(vertical = 12.dp, horizontal = 10.dp)
-                        ) {
-                            Text(
-                                text = lineNumbersText,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = JetBrainsMonoFamily,
-                                    color = ConsoleMuted,
-                                    lineHeight = 19.sp
-                                ),
-                                modifier = Modifier.padding(end = 12.dp)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(1.dp)
-                                    .heightIn(min = 24.dp)
-                                    .background(ConsoleBorder)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            SelectionContainer(
-                                modifier = if (wrapLines) {
-                                    Modifier.weight(1f)
-                                } else {
-                                    Modifier
-                                        .weight(1f)
-                                        .horizontalScroll(hScroll)
+                // Syntax-highlighted code viewer OR editor surface
+                if (isEditing && !isLoading) {
+                    OutlinedTextField(
+                        value = editCommitMsg,
+                        onValueChange = { editCommitMsg = it },
+                        label = { Text("Mesej Commit") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("code_preview_edit_commit_input")
+                    )
+                    OutlinedTextField(
+                        value = editedText,
+                        onValueChange = { editedText = it },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            color = ConsoleText,
+                            lineHeight = 19.sp
+                        ),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = ConsoleBackground,
+                            unfocusedContainerColor = ConsoleBackground,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = ConsoleBorder
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .testTag("code_preview_edit_content_input")
+                    )
+                } else {
+                    Surface(
+                        color = ConsoleBackground,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, ConsoleBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .testTag("syntax_highlighted_code_surface")
+                    ) {
+                        if (isLoading) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    CircularProgressIndicator(color = ConsoleText)
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = "Memuatkan & menyerlahkan sintaks...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ConsoleMuted
+                                    )
                                 }
+                            }
+                        } else {
+                            val vScroll = rememberScrollState()
+                            val hScroll = rememberScrollState()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(vScroll)
+                                    .padding(vertical = 12.dp, horizontal = 10.dp)
                             ) {
                                 Text(
-                                    text = highlighted,
-                                    softWrap = wrapLines,
+                                    text = lineNumbersText,
                                     style = MaterialTheme.typography.bodySmall.copy(
                                         fontFamily = JetBrainsMonoFamily,
+                                        color = ConsoleMuted,
                                         lineHeight = 19.sp
-                                    )
+                                    ),
+                                    modifier = Modifier.padding(end = 12.dp)
                                 )
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .heightIn(min = 24.dp)
+                                        .background(ConsoleBorder)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                SelectionContainer(
+                                    modifier = if (wrapLines) {
+                                        Modifier.weight(1f)
+                                    } else {
+                                        Modifier
+                                            .weight(1f)
+                                            .horizontalScroll(hScroll)
+                                    }
+                                ) {
+                                    Text(
+                                        text = highlighted,
+                                        softWrap = wrapLines,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = JetBrainsMonoFamily,
+                                            lineHeight = 19.sp
+                                        )
+                                    )
+                                }
                             }
                         }
                     }

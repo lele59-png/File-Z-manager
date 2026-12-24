@@ -201,6 +201,7 @@ data class FileZUiState(
     val remoteError: String? = null,
     val remotePreviewItem: GitHubContentItem? = null,
     val remotePreviewContent: String? = null,
+    val remotePreviewIsEditable: Boolean = false,
     val isLoadingRemotePreview: Boolean = false,
 
     // GitHub Commit History Viewer (Repo or File)
@@ -1661,6 +1662,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 remotePreviewItem = item,
                 remotePreviewContent = null,
+                remotePreviewIsEditable = false,
                 isLoadingRemotePreview = true
             )
         }
@@ -1670,6 +1672,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             remotePreviewContent = text,
+                            remotePreviewIsEditable = true,
                             isLoadingRemotePreview = false
                         )
                     }
@@ -1678,6 +1681,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             remotePreviewContent = err.localizedMessage ?: "Tidak dapat memaparkan pratonton fail ini.",
+                            remotePreviewIsEditable = false,
                             isLoadingRemotePreview = false
                         )
                     }
@@ -1690,6 +1694,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 remotePreviewItem = null,
                 remotePreviewContent = null,
+                remotePreviewIsEditable = false,
                 isLoadingRemotePreview = false
             )
         }
@@ -1765,6 +1770,139 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     val msg = err.localizedMessage ?: "Gagal memadam folder."
+                    _uiState.update { it.copy(isMutatingRemote = false, remoteError = msg) }
+                    emitToast(msg)
+                }
+        }
+    }
+
+    fun createRemoteFolder(
+        folderName: String,
+        initFileName: String = ".gitkeep",
+        initContent: String = "",
+        commitMessage: String = ""
+    ) {
+        val state = _uiState.value
+        val repo = state.browsingRepo ?: return
+        val branch = state.browsingBranch.ifBlank { repo.defaultBranch.ifBlank { "main" } }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingRemote = true, remoteError = null) }
+            repository.createRemoteFolder(
+                owner = repo.owner.login,
+                repo = repo.name,
+                currentPath = state.browsingPath,
+                rawFolderName = folderName,
+                rawInitFileName = initFileName,
+                initContent = initContent,
+                branch = branch,
+                commitMessage = commitMessage,
+                repoUrl = repo.htmlUrl,
+                isPrivate = repo.private
+            )
+                .onSuccess { createdPath ->
+                    _uiState.update { it.copy(isMutatingRemote = false) }
+                    emitToast("Folder '$createdPath' dicipta di GitHub!")
+                    refreshRemoteDirectory()
+                    if (state.browsingBranches.size <= 1) {
+                        repository.fetchRepoBranches(repo.owner.login, repo.name).onSuccess { branches ->
+                            if (branches.isNotEmpty() && _uiState.value.browsingRepo?.id == repo.id) {
+                                _uiState.update { it.copy(browsingBranches = branches) }
+                            }
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Gagal mencipta folder di GitHub."
+                    _uiState.update { it.copy(isMutatingRemote = false, remoteError = msg) }
+                    emitToast(msg)
+                }
+        }
+    }
+
+    fun createRemoteFile(
+        fileName: String,
+        content: String,
+        commitMessage: String = ""
+    ) {
+        val state = _uiState.value
+        val repo = state.browsingRepo ?: return
+        val branch = state.browsingBranch.ifBlank { repo.defaultBranch.ifBlank { "main" } }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingRemote = true, remoteError = null) }
+            repository.createOrUpdateRemoteFile(
+                owner = repo.owner.login,
+                repo = repo.name,
+                currentPath = state.browsingPath,
+                rawFilePath = fileName,
+                content = content,
+                branch = branch,
+                commitMessage = commitMessage,
+                existingSha = null,
+                repoUrl = repo.htmlUrl,
+                isPrivate = repo.private
+            )
+                .onSuccess { createdPath ->
+                    _uiState.update { it.copy(isMutatingRemote = false) }
+                    emitToast("Fail '$createdPath' dicipta di GitHub!")
+                    refreshRemoteDirectory()
+                    if (state.browsingBranches.size <= 1) {
+                        repository.fetchRepoBranches(repo.owner.login, repo.name).onSuccess { branches ->
+                            if (branches.isNotEmpty() && _uiState.value.browsingRepo?.id == repo.id) {
+                                _uiState.update { it.copy(browsingBranches = branches) }
+                            }
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Gagal mencipta fail di GitHub."
+                    _uiState.update { it.copy(isMutatingRemote = false, remoteError = msg) }
+                    emitToast(msg)
+                }
+        }
+    }
+
+    fun updateRemoteFileContent(
+        item: GitHubContentItem,
+        newContent: String,
+        commitMessage: String = ""
+    ) {
+        val state = _uiState.value
+        val repo = state.browsingRepo ?: return
+        val branch = state.browsingBranch.ifBlank { repo.defaultBranch.ifBlank { "main" } }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingRemote = true, remoteError = null) }
+            repository.createOrUpdateRemoteFile(
+                owner = repo.owner.login,
+                repo = repo.name,
+                currentPath = "",
+                rawFilePath = item.path,
+                content = newContent,
+                branch = branch,
+                commitMessage = commitMessage,
+                existingSha = item.sha,
+                repoUrl = repo.htmlUrl,
+                isPrivate = repo.private
+            )
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isMutatingRemote = false,
+                            remotePreviewContent = newContent
+                        )
+                    }
+                    emitToast("Fail '${item.name}' dikemas kini di GitHub!")
+                    refreshRemoteDirectory()
+                    // Re-fetch updated file item metadata (new SHA) if still previewing
+                    repository.fetchRepoContents(repo.owner.login, repo.name, state.browsingPath, branch)
+                        .onSuccess { items ->
+                            val updated = items.firstOrNull { it.path == item.path }
+                            if (updated != null && _uiState.value.remotePreviewItem?.path == item.path) {
+                                _uiState.update { it.copy(remotePreviewItem = updated) }
+                            }
+                        }
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Gagal mengemas kini fail di GitHub."
                     _uiState.update { it.copy(isMutatingRemote = false, remoteError = msg) }
                     emitToast(msg)
                 }

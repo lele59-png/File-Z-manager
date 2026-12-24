@@ -452,7 +452,7 @@ fun FilesScreen(
                             }
                             item {
                                 CompactToolChip(
-                                    label = "+ Folder",
+                                    label = "Folder Kosong",
                                     icon = Icons.Rounded.CreateNewFolder,
                                     onClick = { showCreateFolderDialog = true },
                                     testTag = "create_folder_chip"
@@ -547,10 +547,35 @@ fun FilesScreen(
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Text(
-                                text = "Ketik + Folder atau + Fail untuk mencipta item baharu di sini.",
+                                text = "Ketik Folder Kosong atau + Fail untuk mencipta item baharu di sini.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(
+                                    onClick = { showCreateFolderDialog = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("empty_create_folder_button")
+                                ) {
+                                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Folder Kosong")
+                                }
+                                Button(
+                                    onClick = { showCreateFileDialog = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("empty_create_file_button")
+                                ) {
+                                    Icon(Icons.Rounded.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("+ Fail")
+                                }
+                            }
                         }
                     }
                 } else {
@@ -739,10 +764,12 @@ fun FilesScreen(
 
     if (showCreateFolderDialog) {
         SimpleNameDialog(
-            title = "Cipta Folder Baharu",
-            label = "Nama Folder",
-            placeholder = "cth. projek-saya",
+            title = "Cipta Folder Kosong",
+            label = "Nama atau Laluan Folder",
+            placeholder = "cth. folder-kosong atau src/utils",
             confirmText = "Cipta",
+            inputTestTag = "create_folder_name_input",
+            confirmTestTag = "create_folder_confirm_button",
             onDismiss = { showCreateFolderDialog = false },
             onConfirm = { name ->
                 showCreateFolderDialog = false
@@ -1376,6 +1403,8 @@ private fun SimpleNameDialog(
     placeholder: String,
     confirmText: String,
     initialValue: String = "",
+    inputTestTag: String = "simple_name_input",
+    confirmTestTag: String = "simple_name_confirm_button",
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
@@ -1391,13 +1420,16 @@ private fun SimpleNameDialog(
                 placeholder = { Text(placeholder) },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(inputTestTag)
             )
         },
         confirmButton = {
             Button(
                 onClick = { onConfirm(text.trim()) },
-                enabled = text.isNotBlank()
+                enabled = text.isNotBlank(),
+                modifier = Modifier.testTag(confirmTestTag)
             ) { Text(confirmText) }
         },
         dismissButton = {
@@ -1421,27 +1453,34 @@ private fun CreateFileDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Nama Fail") },
-                    placeholder = { Text("cth. README.md atau .gitignore") },
+                    label = { Text("Nama atau Laluan Fail") },
+                    placeholder = { Text("cth. README.md atau app/main.py") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("create_file_name_input")
                 )
                 OutlinedTextField(
                     value = content,
                     onValueChange = { content = it },
                     label = { Text("Kandungan (pilihan)") },
+                    placeholder = { Text("Biarkan kosong untuk mencipta fail kosong (0 B)...") },
                     minLines = 3,
                     maxLines = 6,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("create_file_content_input")
                 )
             }
         },
         confirmButton = {
             Button(
                 onClick = { onConfirm(name.trim(), content) },
-                enabled = name.isNotBlank()
+                enabled = name.isNotBlank(),
+                modifier = Modifier.testTag("create_file_confirm_button")
             ) { Text("Cipta") }
         },
         dismissButton = {
