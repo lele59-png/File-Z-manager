@@ -60,6 +60,8 @@ jobs:
             sed -i -E 's/targetSdk = 37/targetSdk = 36/' app/build.gradle.kts
             echo "compileSdk/targetSdk ditukar kepada 36 untuk build ini."
           fi
+          sed -i '/foojay-resolver-convention/d' settings.gradle.kts
+          grep -n "foojay" settings.gradle.kts || echo "Plugin foojay dibuang dari settings.gradle.kts."
           grep -E "versionCode|versionName|compileSdk|targetSdk" app/build.gradle.kts
 
       - name: Sediakan keystore
@@ -83,14 +85,20 @@ jobs:
           chmod +x gradlew
           OK=0
           for i in 1 2 3 4 5; do
-            if ./gradlew assembleRelease --no-daemon; then
+            ./gradlew assembleRelease --no-daemon 2>&1 | tee build.log
+            if [ "${PIPESTATUS[0]}" -eq 0 ]; then
               OK=1
               break
             fi
-            echo "Percubaan $i gagal (kemungkinan 429 dari Maven). Tunggu 90 saat..."
+            if ! grep -q "429" build.log; then
+              echo "Ralat bukan rangkaian. Tidak cuba semula. Semak log di atas."
+              break
+            fi
+            echo "Percubaan $i gagal dengan 429 dari Maven. Tunggu 90 saat..."
             sleep 90
           done
-          [ "$OK" = "1" ] || { echo "Build gagal selepas 5 percubaan."; exit 1; }
+          rm -f build.log
+          [ "$OK" = "1" ] || { echo "Build gagal."; exit 1; }
 
       - name: Salin APK
         run: |
