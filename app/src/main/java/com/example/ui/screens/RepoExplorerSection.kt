@@ -1040,9 +1040,11 @@ fun RepoExplorerSection(
         )
     }
 
-    // ---- Delete Remote File / Folder Confirmation Dialog ----
+    // ---- Delete Remote File / Folder Confirmation Dialog (Type-to-confirm) ----
     pendingDeleteItem?.let { target ->
         val isDir = target.type == "dir"
+        var deleteItemConfirmText by remember(target.path) { mutableStateOf("") }
+        val matches = deleteItemConfirmText.trim() == target.name
         AlertDialog(
             onDismissRequest = { pendingDeleteItem = null },
             icon = {
@@ -1052,15 +1054,40 @@ fun RepoExplorerSection(
                     tint = MaterialTheme.colorScheme.error
                 )
             },
-            title = { Text(if (isDir) "Padam Folder GitHub?" else "Padam Fail GitHub?") },
+            title = { Text(if (isDir) "Setujui Pemadaman Folder GitHub?" else "Setujui Pemadaman Fail GitHub?") },
             text = {
-                Text(
-                    if (isDir) {
-                        "Semua fail di dalam folder '${target.path}' pada branch '${uiState.browsingBranch}' akan dipadam dalam satu commit. Tindakan ini tidak boleh dibuat asal dengan mudah."
-                    } else {
-                        "Fail '${target.path}' pada branch '${uiState.browsingBranch}' akan dipadam dari repositori '${uiState.browsingRepo?.name}'."
-                    }
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (isDir) {
+                            "Semua fail di dalam folder '${target.path}' pada branch '${uiState.browsingBranch}' akan dipadam dalam satu commit."
+                        } else {
+                            "Fail '${target.path}' pada branch '${uiState.browsingBranch}' akan dipadam dari repositori '${uiState.browsingRepo?.name}'."
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = deleteItemConfirmText,
+                        onValueChange = { deleteItemConfirmText = it },
+                        label = { Text("Taip '${target.name}' untuk sahkan") },
+                        placeholder = { Text(target.name) },
+                        singleLine = true,
+                        isError = deleteItemConfirmText.isNotEmpty() && !matches,
+                        supportingText = {
+                            Text(
+                                text = if (matches) {
+                                    "Nama sepadan."
+                                } else {
+                                    "Tulis nama ${if (isDir) "folder" else "fail"} di GitHub untuk menyetujui."
+                                }
+                            )
+                        },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("confirm_delete_remote_item_name_input")
+                    )
+                }
             },
             confirmButton = {
                 Button(
@@ -1068,17 +1095,23 @@ fun RepoExplorerSection(
                         pendingDeleteItem = null
                         if (isDir) onDeleteFolder(target) else onDeleteFile(target)
                     },
+                    enabled = matches && !uiState.isMutatingRemote,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
                     ),
-                    modifier = Modifier.testTag("confirm_delete_remote_item_button")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_delete_remote_item_button")
                 ) {
                     Text(if (isDir) "Padam Folder" else "Padam Fail")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteItem = null }) {
+                TextButton(
+                    onClick = { pendingDeleteItem = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Batal")
                 }
             }

@@ -122,10 +122,15 @@ fun RemoteCodePreviewDialog(
     var findReplaceNote by remember(item.path) { mutableStateOf<String?>(null) }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var discardShouldCloseDialog by remember { mutableStateOf(false) }
+    var showSaveConfirmDialog by remember { mutableStateOf(false) }
+    var saveConfirmFileNameInput by remember(item.path) { mutableStateOf("") }
 
     val rawText = content.orEmpty()
     val editedText = editorValue.text
     val hasUnsavedChanges = isEditing && editedText != rawText
+    val rawLineCount = remember(rawText) {
+        if (rawText.isEmpty()) 1 else rawText.count { it == '\n' } + 1
+    }
 
     LaunchedEffect(item.path, content) {
         if (content != null && content != lastSyncedContent) {
@@ -294,7 +299,10 @@ fun RemoteCodePreviewDialog(
                                 Text("Batal", maxLines = 1)
                             }
                             Button(
-                                onClick = { onSaveEdit(editedText, editCommitMsg) },
+                                onClick = {
+                                    saveConfirmFileNameInput = ""
+                                    showSaveConfirmDialog = true
+                                },
                                 enabled = !isMutating,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
@@ -769,6 +777,123 @@ fun RemoteCodePreviewDialog(
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Terus Edit")
+                }
+            }
+        )
+    }
+
+    if (showSaveConfirmDialog) {
+        val fileNameMatches = saveConfirmFileNameInput.trim() == item.name
+        val resolvedCommitMsg = editCommitMsg.trim().ifEmpty { "Update ${item.path} via File Z Manager" }
+        AlertDialog(
+            onDismissRequest = {
+                if (!isMutating) {
+                    showSaveConfirmDialog = false
+                    saveConfirmFileNameInput = ""
+                }
+            },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Save,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Setujui Perubahan Fail GitHub?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(10.dp)
+                        ) {
+                            Text(
+                                text = "${repo?.fullName ?: "GitHub"} ($branch)",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Fail: ${item.path}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (hasUnsavedChanges) {
+                                    "Perubahan: $rawLineCount baris -> $lineCount baris (${editedText.length} aksara)"
+                                } else {
+                                    "Tiada perubahan kandungan dikesan ($lineCount baris)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Commit: $resolvedCommitMsg",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Untuk menyetujui perubahan fail ini di GitHub, taip nama fail '${item.name}' di bawah:",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = saveConfirmFileNameInput,
+                        onValueChange = { saveConfirmFileNameInput = it },
+                        label = { Text("Taip '${item.name}' untuk sahkan") },
+                        placeholder = { Text(item.name) },
+                        singleLine = true,
+                        isError = saveConfirmFileNameInput.isNotEmpty() && !fileNameMatches,
+                        supportingText = {
+                            Text(
+                                text = when {
+                                    fileNameMatches -> "Nama fail sepadan. Sedia untuk commit ke GitHub."
+                                    saveConfirmFileNameInput.isNotEmpty() -> "Nama fail tidak sepadan dengan '${item.name}'."
+                                    else -> "Sahkan dengan menulis tepat nama fail di GitHub."
+                                }
+                            )
+                        },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("code_editor_confirm_filename_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSaveConfirmDialog = false
+                        saveConfirmFileNameInput = ""
+                        onSaveEdit(editedText, editCommitMsg)
+                    },
+                    enabled = fileNameMatches && !isMutating,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("code_editor_confirm_save_button")
+                ) {
+                    Text("Setuju & Simpan")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showSaveConfirmDialog = false
+                        saveConfirmFileNameInput = ""
+                    },
+                    enabled = !isMutating,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Semak Semula")
                 }
             }
         )

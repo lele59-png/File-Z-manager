@@ -3,6 +3,14 @@ package com.example
 import android.content.Context
 import android.net.Uri
 import android.util.Base64
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.files.LocalStorageManager
@@ -27,6 +35,8 @@ import com.example.data.remote.PutContentResponse
 import com.example.data.remote.RepoOwner
 import com.example.data.repository.GitHubPushRepository
 import com.example.data.repository.PushRequestConfig
+import com.example.ui.screens.RemoteCodePreviewDialog
+import com.example.ui.theme.FileZManagerTheme
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.ResponseBody.Companion.toResponseBody
 import kotlinx.coroutines.flow.first
@@ -36,6 +46,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -47,6 +58,9 @@ import java.lang.reflect.Proxy
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class FileAndGitHubCreationTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
 
     private lateinit var context: Context
     private lateinit var tempRoot: File
@@ -358,5 +372,81 @@ class FileAndGitHubCreationTest {
         assertTrue(conflictRes.isFailure)
         val errMsg = conflictRes.exceptionOrNull()?.localizedMessage.orEmpty()
         assertTrue(errMsg.contains("konflik SHA", ignoreCase = true))
+    }
+
+    @Test
+    fun `remote code preview save requires typing exact github file name to approve change`() {
+        var savedContent: String? = null
+        var savedMessage: String? = null
+        val remoteItem = GitHubContentItem(
+            name = "Main.kt",
+            path = "src/Main.kt",
+            sha = "sha12345",
+            size = 20L,
+            type = "file"
+        )
+        val remoteRepo = GitHubRepo(
+            id = 1L,
+            name = "demo-repo",
+            fullName = "octocat/demo-repo",
+            htmlUrl = "https://github.com/octocat/demo-repo",
+            defaultBranch = "main",
+            owner = RepoOwner(login = "octocat")
+        )
+
+        composeTestRule.setContent {
+            FileZManagerTheme {
+                RemoteCodePreviewDialog(
+                    repo = remoteRepo,
+                    branch = "main",
+                    item = remoteItem,
+                    content = "fun main() {}",
+                    isEditable = true,
+                    isEditing = true,
+                    editError = null,
+                    isLoading = false,
+                    isMutating = false,
+                    onDismiss = {},
+                    onToggleEditMode = {},
+                    onOpenCommitHistory = {},
+                    onCopyCode = {},
+                    onOpenUrl = {},
+                    onSaveEdit = { newContent, msg ->
+                        savedContent = newContent
+                        savedMessage = msg
+                    },
+                    onRequestDelete = {}
+                )
+            }
+        }
+
+        // Edit code content and tap Save
+        composeTestRule.onNodeWithTag("code_preview_edit_content_input")
+            .performTextClearance()
+        composeTestRule.onNodeWithTag("code_preview_edit_content_input")
+            .performTextInput("fun main() { println(\"OK\") }")
+
+        composeTestRule.onNodeWithTag("code_preview_save_edit_button")
+            .performClick()
+
+        // Confirmation dialog appears with Save button disabled until exact filename is typed
+        composeTestRule.onNodeWithTag("code_editor_confirm_filename_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("code_editor_confirm_save_button").assertIsNotEnabled()
+
+        // Wrong filename keeps button disabled
+        composeTestRule.onNodeWithTag("code_editor_confirm_filename_input")
+            .performTextInput("Wrong.kt")
+        composeTestRule.onNodeWithTag("code_editor_confirm_save_button").assertIsNotEnabled()
+
+        // Exact GitHub filename enables Save and triggers callback
+        composeTestRule.onNodeWithTag("code_editor_confirm_filename_input")
+            .performTextClearance()
+        composeTestRule.onNodeWithTag("code_editor_confirm_filename_input")
+            .performTextInput("Main.kt")
+        composeTestRule.onNodeWithTag("code_editor_confirm_save_button").assertIsEnabled()
+        composeTestRule.onNodeWithTag("code_editor_confirm_save_button").performClick()
+
+        assertEquals("fun main() { println(\"OK\") }", savedContent)
+        assertTrue(!savedMessage.isNullOrBlank())
     }
 }
