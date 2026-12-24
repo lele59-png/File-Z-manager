@@ -170,6 +170,13 @@ data class FileZUiState(
     val defaultBranch: String = "main",
     val remotePrefix: String = "",
     val commitMessage: String = "Initial commit via File Z Manager",
+    val showPushFolderPicker: Boolean = false,
+    val pushFolderPickerPath: String = "",
+    val pushFolderPickerItems: List<GitHubContentItem> = emptyList(),
+    val pushFolderPickerBranches: List<String> = emptyList(),
+    val isLoadingPushFolderPicker: Boolean = false,
+    val isCreatingInPushFolderPicker: Boolean = false,
+    val pushFolderPickerError: String? = null,
 
     // Direct Repo Creator Module (Account / Repo Explorer)
     val directRepoName: String = "",
@@ -1345,10 +1352,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectExistingRepo(repo: GitHubRepo) {
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            val changedRepo = state.selectedExistingRepo?.id != repo.id
+            state.copy(
                 selectedExistingRepo = repo,
                 branchName = repo.defaultBranch.ifBlank { "main" },
+                remotePrefix = if (changedRepo) "" else state.remotePrefix,
                 lastPushError = null
             )
         }
@@ -1396,6 +1405,174 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateRemotePrefix(prefix: String) {
         _uiState.update { it.copy(remotePrefix = prefix) }
+    }
+
+    fun openPushFolderPicker() {
+        val state = _uiState.value
+        val repo = state.selectedExistingRepo
+        if (repo == null) {
+            emitToast("Sila pilih repositori sedia ada terlebih dahulu.")
+            return
+        }
+        val activeBranch = state.branchName.trim().ifEmpty { repo.defaultBranch.ifBlank { "main" } }
+        val initialPath = FormatUtils.sanitizeRemotePrefix(state.remotePrefix)
+        _uiState.update {
+            it.copy(
+                showPushFolderPicker = true,
+                pushFolderPickerPath = initialPath,
+                pushFolderPickerItems = emptyList(),
+                pushFolderPickerBranches = listOf(activeBranch),
+                isLoadingPushFolderPicker = true,
+                pushFolderPickerError = null
+            )
+        }
+        loadPushFolderPickerDirectory(repo, activeBranch, initialPath)
+        viewModelScope.launch {
+            repository.fetchRepoBranches(repo.owner.login, repo.name)
+                .onSuccess { branches ->
+                    if (branches.isNotEmpty() && _uiState.value.showPushFolderPicker) {
+                        val merged = (listOf(activeBranch) + branches).distinct()
+                        _uiState.update { it.copy(pushFolderPickerBranches = merged) }
+                    }
+                }
+        }
+    }
+
+    fun closePushFolderPicker() {
+        _uiState.update {
+            it.copy(
+                showPushFolderPicker = false,
+                isLoadingPushFolderPicker = false,
+                isCreatingInPushFolderPicker = false,
+                pushFolderPickerError = null
+            )
+        }
+    }
+
+    fun navigatePushFolderPicker(path: String) {
+        val state = _uiState.value
+        val repo = state.selectedExistingRepo ?: return
+        val branch = state.branchName.trim().ifEmpty { repo.defaultBranch.ifBlank { "main" } }
+        val cleanPath = FormatUtils.sanitizeRemotePrefix(path)
+        _uiState.update {
+            it.copy(
+                pushFolderPickerPath = cleanPath,
+                isLoadingPushFolderPicker = true,
+                pushFolderPickerError = null
+            )
+        }
+        loadPushFolderPickerDirectory(repo, branch, cleanPath)
+    }
+
+    fun navigatePushFolderPickerUp(): Boolean {
+        val current = _uiState.value.pushFolderPickerPath.trim('/')
+        if (current.isEmpty()) return false
+        val parent = current.substringBeforeLast('/', missingDelimiterValue = "")
+        navigatePushFolderPicker(parent)
+        return true
+    }
+
+    fun selectPushFolderPickerBranch(branch: String) {
+        val state = _uiState.value
+        val repo = state.selectedExistingRepo ?: return
+        val cleanBranch = branch.trim().ifEmpty { return }
+        _uiState.update {
+            it.copy(
+                branchName = cleanBranch,
+                pushFolderPickerError = null,
+                isLoadingPushFolderPicker = true
+            )
+        }
+        loadPushFolderPickerDirectory(repo, cleanBranch, state.pushFolderPickerPath)
+    }
+
+    fun createFolderInPushPicker(folderName: String) {
+        val state = _uiState.value
+        val repo = state.selectedExistingRepo ?: return
+        val branch = state.branchName.trim().ifEmpty { repo.defaultBranch.ifBlank { "main" } }
+        if (folderName.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingInPushFolderPicker = true, pushFolderPickerError = null) }
+            repository.createRemoteFolder(
+                owner = repo.owner.login,
+                repo = repo.name,
+                currentPath = state.pushFolderPickerPath,
+                rawFolderName = folderName,
+                rawInitFileName = ".gitkeep",
+                initContent = "",
+                branch = branch,
+                repoUrl = repo.htmlUrl,
+                isPrivate = repo.private
+            )
+                .onSuccess { createdPath ->
+                    _uiState.update {
+                        it.copy(
+                            isCreatingInPushFolderPicker = false,
+                            pushFolderPickerPath = createdPath,
+                            isLoadingPushFolderPicker = true
+                        )
+                    }
+                    emitToast("Folder '$createdPath' dicipta & dipilih.")
+                    loadPushFolderPickerDirectory(repo, branch, createdPath)
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Gagal mencipta folder di GitHub."
+                    _uiState.update {
+                        it.copy(
+                            isCreatingInPushFolderPicker = false,
+                            pushFolderPickerError = msg
+                        )
+                    }
+                }
+        }
+    }
+
+    fun confirmPushFolderLocation(path: String = _uiState.value.pushFolderPickerPath) {
+        val cleanPath = FormatUtils.sanitizeRemotePrefix(path)
+        val repoName = _uiState.value.selectedExistingRepo?.name.orEmpty()
+        _uiState.update {
+            it.copy(
+                remotePrefix = cleanPath,
+                showPushFolderPicker = false,
+                pushFolderPickerError = null
+            )
+        }
+        val label = if (cleanPath.isEmpty()) "/ (Root)" else "/$cleanPath/"
+        val prefix = if (repoName.isNotEmpty()) "$repoName: " else ""
+        emitToast("Lokasi push ditetapkan ke $prefix$label")
+    }
+
+    private fun loadPushFolderPickerDirectory(repo: GitHubRepo, branch: String, path: String) {
+        viewModelScope.launch {
+            repository.fetchRepoContents(repo.owner.login, repo.name, path, branch)
+                .onSuccess { items ->
+                    if (_uiState.value.showPushFolderPicker &&
+                        _uiState.value.selectedExistingRepo?.id == repo.id &&
+                        _uiState.value.pushFolderPickerPath == path
+                    ) {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingPushFolderPicker = false,
+                                pushFolderPickerItems = items,
+                                pushFolderPickerError = null
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    if (_uiState.value.showPushFolderPicker) {
+                        val msg = err.localizedMessage ?: "Gagal memuat senarai folder."
+                        // If a typed path doesn't exist yet on GitHub, show a helpful note and allow falling back to root
+                        _uiState.update {
+                            it.copy(
+                                isLoadingPushFolderPicker = false,
+                                pushFolderPickerItems = emptyList(),
+                                pushFolderPickerError = msg
+                            )
+                        }
+                    }
+                }
+        }
     }
 
     fun updateCommitMessage(msg: String) {

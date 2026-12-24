@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,18 +20,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Key
@@ -39,9 +45,12 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -53,6 +62,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -98,6 +109,13 @@ fun PushScreen(
     onRefreshRepos: () -> Unit,
     onBranchChange: (String) -> Unit,
     onRemotePrefixChange: (String) -> Unit,
+    onOpenPushFolderPicker: () -> Unit,
+    onClosePushFolderPicker: () -> Unit,
+    onNavigatePushFolderPicker: (String) -> Unit,
+    onNavigatePushFolderPickerUp: () -> Boolean,
+    onSelectPushFolderPickerBranch: (String) -> Unit,
+    onCreateFolderInPushPicker: (String) -> Unit,
+    onConfirmPushFolderLocation: (String) -> Unit,
     onCommitMessageChange: (String) -> Unit,
     onToggleExcludeGit: (Boolean) -> Unit,
     onToggleExcludeBuild: (Boolean) -> Unit,
@@ -698,13 +716,93 @@ fun PushScreen(
                         OutlinedTextField(
                             value = uiState.remotePrefix,
                             onValueChange = onRemotePrefixChange,
-                            label = { Text("Subfolder (pilihan)") },
-                            placeholder = { Text("cth. app") },
+                            label = { Text("Laluan Folder (pilihan)") },
+                            placeholder = { Text("cth. app/src") },
                             singleLine = true,
+                            trailingIcon = {
+                                if (uiState.remotePrefix.isNotEmpty()) {
+                                    IconButton(onClick = { onRemotePrefixChange("") }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_clear))
+                                    }
+                                }
+                            },
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("push_remote_prefix_input")
                         )
                     }
+
+                    // Visual Push Folder Picker (for Existing Repo) & Final Destination Preview
+                    val cleanPrefix = FormatUtils.sanitizeRemotePrefix(uiState.remotePrefix)
+                    if (!uiState.createNewRepo) {
+                        Surface(
+                            onClick = onOpenPushFolderPicker,
+                            enabled = uiState.selectedExistingRepo != null,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (uiState.selectedExistingRepo != null) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 54.dp)
+                                .testTag("push_pick_remote_folder_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderOpen,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Lokasi Folder Push di GitHub",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = if (cleanPrefix.isEmpty()) "/ (Root Repositori)" else "/$cleanPrefix/",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                MonoBadge(
+                                    text = "Pilih Folder",
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
+
+                    val previewRepoLabel = if (uiState.createNewRepo) {
+                        val owner = uiState.account?.user?.login ?: "anda"
+                        val slug = sanitizedSlug.ifBlank { "repo-baharu" }
+                        "$owner/$slug"
+                    } else {
+                        uiState.selectedExistingRepo?.fullName ?: "pilih-repo"
+                    }
+                    val previewPathLabel = if (cleanPrefix.isEmpty()) "/ (Root)" else "/$cleanPrefix/"
+                    val previewBranch = uiState.branchName.ifBlank { "main" }
+                    Text(
+                        text = "Destinasi: $previewRepoLabel ($previewBranch) → $previewPathLabel",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("push_destination_preview_text")
+                    )
 
                     OutlinedTextField(
                         value = uiState.commitMessage,
@@ -1143,6 +1241,441 @@ fun PushScreen(
                 }
             }
         }
+    }
+
+    // Push Destination Folder Picker Modal Sheet
+    val selectedRepoForPicker = uiState.selectedExistingRepo
+    if (uiState.showPushFolderPicker && selectedRepoForPicker != null) {
+        PushFolderPickerBottomSheet(
+            repo = selectedRepoForPicker,
+            branch = uiState.branchName.ifBlank { selectedRepoForPicker.defaultBranch.ifBlank { "main" } },
+            branches = uiState.pushFolderPickerBranches,
+            currentPath = uiState.pushFolderPickerPath,
+            items = uiState.pushFolderPickerItems,
+            isLoading = uiState.isLoadingPushFolderPicker,
+            isCreatingFolder = uiState.isCreatingInPushFolderPicker,
+            errorMessage = uiState.pushFolderPickerError,
+            onDismiss = onClosePushFolderPicker,
+            onNavigateToPath = onNavigatePushFolderPicker,
+            onNavigateUp = onNavigatePushFolderPickerUp,
+            onSelectBranch = onSelectPushFolderPickerBranch,
+            onCreateFolder = onCreateFolderInPushPicker,
+            onConfirmLocation = onConfirmPushFolderLocation
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PushFolderPickerBottomSheet(
+    repo: GitHubRepo,
+    branch: String,
+    branches: List<String>,
+    currentPath: String,
+    items: List<GitHubContentItem>,
+    isLoading: Boolean,
+    isCreatingFolder: Boolean,
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+    onNavigateToPath: (String) -> Unit,
+    onNavigateUp: () -> Boolean,
+    onSelectBranch: (String) -> Unit,
+    onCreateFolder: (String) -> Unit,
+    onConfirmLocation: (String) -> Unit
+) {
+    var showBranchMenu by remember { mutableStateOf(false) }
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+
+    val folders = remember(items) { items.filter { it.type == "dir" } }
+    val files = remember(items) { items.filter { it.type != "dir" } }
+    val segments = remember(currentPath) {
+        currentPath.trim('/').split('/').filter { it.isNotEmpty() }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (currentPath.isNotEmpty()) {
+                    IconButton(
+                        onClick = { onNavigateUp() },
+                        modifier = Modifier.testTag("push_picker_up_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back))
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Pilih Lokasi Folder Push",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = repo.fullName,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box {
+                    OutlinedButton(
+                        onClick = { showBranchMenu = true },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("push_picker_branch_button")
+                    ) {
+                        Icon(Icons.Rounded.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = branch,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showBranchMenu,
+                        onDismissRequest = { showBranchMenu = false }
+                    ) {
+                        branches.forEach { b ->
+                            DropdownMenuItem(
+                                text = { Text(b, fontFamily = JetBrainsMonoFamily) },
+                                onClick = {
+                                    showBranchMenu = false
+                                    onSelectBranch(b)
+                                }
+                            )
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        newFolderName = ""
+                        showNewFolderDialog = true
+                    },
+                    enabled = !isCreatingFolder,
+                    modifier = Modifier.testTag("push_picker_create_folder_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CreateNewFolder,
+                        contentDescription = "Cipta Folder Kosong",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            // Clickable Breadcrumbs
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                Surface(
+                    color = if (segments.isEmpty()) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { onNavigateToPath("") }
+                        .testTag("push_picker_breadcrumb_root")
+                ) {
+                    Text(
+                        text = "root (/)",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = if (segments.isEmpty()) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                segments.forEachIndexed { idx, seg ->
+                    val partial = segments.take(idx + 1).joinToString("/")
+                    val isCurrent = idx == segments.lastIndex
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Surface(
+                        color = if (isCurrent) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { onNavigateToPath(partial) }
+                    ) {
+                        Text(
+                            text = seg,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = if (isCurrent) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+
+            if (isLoading || isCreatingFolder) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                )
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        if (currentPath.isNotEmpty()) {
+                            TextButton(
+                                onClick = { onNavigateToPath("") },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Buka Root (/)")
+                            }
+                        }
+                    }
+                }
+            }
+
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp, max = 320.dp)
+            ) {
+                if (!isLoading && folders.isEmpty() && files.isEmpty() && errorMessage == null) {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(20.dp)
+                            ) {
+                                Text(
+                                    text = "Tiada subfolder di sini",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Anda boleh terus push ke lokasi ini atau cipta subfolder baharu.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                items(folders, key = { it.path }) { dir ->
+                    Surface(
+                        onClick = { onNavigateToPath(dir.path) },
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("push_picker_dir_${dir.name}")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            FileTypeBadge(fileName = dir.name, isDirectory = true)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = dir.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Ketik untuk buka · ${dir.path}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TextButton(
+                                onClick = { onConfirmLocation(dir.path) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("push_picker_select_dir_${dir.name}")
+                            ) {
+                                Text("Pilih")
+                            }
+                        }
+                    }
+                }
+
+                if (files.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "Fail sedia ada di lokasi ini (${files.size}):",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    items(files.take(25), key = { it.path }) { file ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            FileTypeBadge(fileName = file.name, isDirectory = false)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = file.name,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = FormatUtils.formatBytes(file.size),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedButton(
+                    onClick = { onConfirmLocation("") },
+                    enabled = currentPath.isNotEmpty(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("push_picker_select_root_button")
+                ) {
+                    Text("Root (/)")
+                }
+                Button(
+                    onClick = { onConfirmLocation(currentPath) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_push_folder_location_button")
+                ) {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (currentPath.isEmpty()) "Push ke Root (/)" else "Push ke /$currentPath/",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+
+    if (showNewFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showNewFolderDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.CreateNewFolder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Cipta Folder Sasaran Baharu") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val base = if (currentPath.isEmpty()) "/" else "/$currentPath/"
+                    Text(
+                        text = "${repo.fullName} ($branch) · $base",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    OutlinedTextField(
+                        value = newFolderName,
+                        onValueChange = { newFolderName = it },
+                        label = { Text("Nama atau Laluan Folder") },
+                        placeholder = { Text("cth. app/release") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("push_picker_create_folder_name_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleaned = newFolderName.trim()
+                        showNewFolderDialog = false
+                        if (cleaned.isNotEmpty()) onCreateFolder(cleaned)
+                    },
+                    enabled = newFolderName.trim().isNotEmpty(),
+                    modifier = Modifier.testTag("push_picker_create_folder_confirm_button")
+                ) {
+                    Text("Cipta & Pilih")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewFolderDialog = false }) {
+                    Text("Batal")
+                }
+            }
+        )
     }
 }
 

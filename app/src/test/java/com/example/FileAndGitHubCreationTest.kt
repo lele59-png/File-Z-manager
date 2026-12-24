@@ -1,18 +1,31 @@
 package com.example
 
 import android.content.Context
+import android.net.Uri
 import android.util.Base64
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.files.LocalStorageManager
 import com.example.data.files.SafFileManager
+import com.example.data.files.StagedFile
 import com.example.data.local.AppDatabase
 import com.example.data.local.PushHistoryEntity
+import com.example.data.remote.CreateBlobResponse
+import com.example.data.remote.CreateCommitResponse
+import com.example.data.remote.CreateTreeRequest
+import com.example.data.remote.CreateTreeResponse
+import com.example.data.remote.GitCommitObject
 import com.example.data.remote.GitCommitSummary
 import com.example.data.remote.GitHubApiService
+import com.example.data.remote.GitHubRepo
+import com.example.data.remote.GitRefObject
+import com.example.data.remote.GitRefResponse
+import com.example.data.remote.GitShaRef
 import com.example.data.remote.PutContentRequest
 import com.example.data.remote.PutContentResponse
+import com.example.data.remote.RepoOwner
 import com.example.data.repository.GitHubPushRepository
+import com.example.data.repository.PushRequestConfig
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -168,5 +181,80 @@ class FileAndGitHubCreationTest {
         assertTrue(PushHistoryEntity.ACTION_CREATE_FOLDER in actionTypes)
         assertTrue(PushHistoryEntity.ACTION_CREATE_FILE in actionTypes)
         assertTrue(PushHistoryEntity.ACTION_EDIT_FILE in actionTypes)
+    }
+
+    @Test
+    fun `github push places staged files under chosen remotePrefix folder location`() = runBlocking {
+        val sampleFile = File(tempRoot, "Main.kt").apply {
+            writeText("fun main() {}")
+        }
+        val staged = StagedFile(
+            uri = Uri.fromFile(sampleFile),
+            name = "Main.kt",
+            relativePath = "src/Main.kt",
+            mimeType = "text/plain",
+            sizeBytes = sampleFile.length()
+        )
+        var capturedTreePaths: List<String> = emptyList()
+
+        val fakeApi = Proxy.newProxyInstance(
+            GitHubApiService::class.java.classLoader,
+            arrayOf(GitHubApiService::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "getBranchRef" -> Response.success(
+                    GitRefResponse(ref = "refs/heads/main", refObject = GitRefObject(sha = "basecommit123"))
+                )
+                "getCommit" -> Response.success(
+                    GitCommitObject(sha = "basecommit123", tree = GitShaRef(sha = "basetree123"))
+                )
+                "createBlob" -> Response.success(CreateBlobResponse(sha = "blobsha123"))
+                "createTree" -> {
+                    val req = args[2] as CreateTreeRequest
+                    capturedTreePaths = req.tree.map { it.path }
+                    Response.success(CreateTreeResponse(sha = "newtree123"))
+                }
+                "createCommit" -> Response.success(CreateCommitResponse(sha = "newcommit123"))
+                "updateBranchRef" -> Response.success(
+                    GitRefResponse(ref = "refs/heads/main", refObject = GitRefObject(sha = "newcommit123"))
+                )
+                else -> error("Unexpected API call: ${method.name}")
+            }
+        } as GitHubApiService
+
+        val repository = GitHubPushRepository(
+            api = fakeApi,
+            safManager = SafFileManager(context),
+            dao = database.dao()
+        )
+
+        val targetRepo = GitHubRepo(
+            id = 42L,
+            name = "file-z-demo",
+            fullName = "octocat/file-z-demo",
+            htmlUrl = "https://github.com/octocat/file-z-demo",
+            defaultBranch = "main",
+            owner = RepoOwner(login = "octocat")
+        )
+
+        val pushResult = repository.executeOneProcessPush(
+            config = PushRequestConfig(
+                createNewRepo = false,
+                newRepoName = "",
+                newRepoDescription = "",
+                isPrivate = false,
+                existingRepo = targetRepo,
+                branch = "main",
+                remotePrefix = "/apps/release/",
+                commitMessage = "Push to chosen folder",
+                sourceFolderName = "temp",
+                files = listOf(staged)
+            ),
+            onProgress = {},
+            onLog = {}
+        )
+
+        assertTrue(pushResult.isSuccess)
+        assertEquals(listOf("apps/release/src/Main.kt"), capturedTreePaths)
     }
 }
