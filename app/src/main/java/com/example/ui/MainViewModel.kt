@@ -76,6 +76,9 @@ import com.example.data.termux.TermuxOutputLine
 import com.example.data.termux.TermuxUiState
 import com.example.data.termux.TermuxWorkspaceMode
 import com.example.ui.screens.TermuxExtraKey
+import com.example.utils.ApkInstallSession
+import com.example.utils.ApkInstallStage
+import com.example.utils.ApkInstallerHelper
 import com.example.utils.FormatUtils
 import com.example.utils.LogExporter
 import kotlinx.coroutines.Dispatchers
@@ -304,7 +307,10 @@ data class FileZUiState(
     val isAiThinking: Boolean = false,
 
     // Authentic Termux Terminal + Live Coding & Output Workspace
-    val termuxState: TermuxUiState = TermuxUiState()
+    val termuxState: TermuxUiState = TermuxUiState(),
+
+    // Built-in Red-Black-Green APK Installer
+    val apkInstallSession: ApkInstallSession? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -562,6 +568,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (node.isDirectory) {
             _uiState.update { it.copy(searchQuery = "") }
             loadLocalDirectory(node.file)
+        } else if (ApkInstallerHelper.isApkFileName(node.name)) {
+            openApkInstallerForFile(node.file)
         } else {
             openLocalPreview(node)
         }
@@ -4223,6 +4231,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             emitToast("Fail tidak ditemui di peranti.")
             return
         }
+        if (ApkInstallerHelper.isApkFileName(file.name)) {
+            openApkInstallerForFile(
+                file = target,
+                displayName = file.name,
+                mediaStoreUriString = file.mediaStoreUri
+            )
+            return
+        }
         val app = getApplication<Application>()
         val uri = runCatching {
             FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", target)
@@ -4403,6 +4419,234 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         actionsDownloadJob?.cancel()
         webShareServer.stop()
         localLlamaServer.destroy()
+    }
+
+    // ---- Built-in Red-Black-Green APK Installer ----
+
+    fun openApkInstallerForFile(
+        file: File,
+        displayName: String = file.name,
+        mediaStoreUriString: String? = null
+    ) {
+        if (!file.exists()) {
+            emitToast("Fail APK '${displayName}' tidak ditemui.")
+            return
+        }
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val session = withContext(Dispatchers.IO) {
+                ApkInstallerHelper.inspectApkFile(
+                    context = app,
+                    apkFile = file,
+                    displayName = displayName,
+                    mediaStoreUriString = mediaStoreUriString,
+                    isTemporaryCopy = false
+                )
+            }
+            _uiState.update { it.copy(apkInstallSession = session) }
+        }
+    }
+
+    fun openApkInstallerForUri(uri: Uri) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val copied = withContext(Dispatchers.IO) {
+                ApkInstallerHelper.copyApkUriToCache(app, uri)
+            }
+            if (copied == null) {
+                emitToast("Gagal membaca fail APK yang dipilih.")
+                return@launch
+            }
+            val (cacheFile, displayName) = copied
+            val session = withContext(Dispatchers.IO) {
+                ApkInstallerHelper.inspectApkFile(
+                    context = app,
+                    apkFile = cacheFile,
+                    displayName = displayName,
+                    sourceUriString = uri.toString(),
+                    isTemporaryCopy = true
+                )
+            }
+            _uiState.update { it.copy(apkInstallSession = session) }
+        }
+    }
+
+    fun closeApkInstaller() {
+        val current = _uiState.value.apkInstallSession
+        _uiState.update { it.copy(apkInstallSession = null) }
+        if (current != null && current.isTemporaryCopy && !current.filePath.isNullOrBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { File(current.filePath).delete() }
+            }
+        }
+    }
+
+    fun buildApkUnknownSourcesIntent(): Intent {
+        return ApkInstallerHelper.buildUnknownSourcesSettingsIntent(getApplication())
+    }
+
+    fun refreshApkInstallPermission() {
+        val current = _uiState.value.apkInstallSession ?: return
+        if (current.stage == ApkInstallStage.NEEDS_PERMISSION &&
+            ApkInstallerHelper.canRequestPackageInstalls(getApplication())
+        ) {
+            _uiState.update {
+                it.copy(apkInstallSession = current.copy(stage = ApkInstallStage.READY, errorMessage = null))
+            }
+        }
+    }
+
+    fun startApkInstallation() {
+        val current = _uiState.value.apkInstallSession ?: return
+        val app = getApplication<Application>()
+        if (!ApkInstallerHelper.canRequestPackageInstalls(app)) {
+            _uiState.update {
+                it.copy(apkInstallSession = current.copy(stage = ApkInstallStage.NEEDS_PERMISSION, errorMessage = null))
+            }
+            return
+        }
+        val path = current.filePath
+        val apkFile = if (!path.isNullOrBlank()) File(path) else null
+        if (apkFile == null || !apkFile.exists()) {
+            _uiState.update {
+                it.copy(
+                    apkInstallSession = current.copy(
+                        stage = ApkInstallStage.FAILED,
+                        errorMessage = "Fail APK tidak ditemui di '${current.fileName}'."
+                    )
+                )
+            }
+            return
+        }
+        runCatching {
+            val installIntent = ApkInstallerHelper.buildInstallIntent(app, apkFile)
+            app.startActivity(installIntent)
+        }.onSuccess {
+            _uiState.update {
+                it.copy(
+                    apkInstallSession = current.copy(
+                        stage = ApkInstallStage.INSTALLING,
+                        errorMessage = null
+                    )
+                )
+            }
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(
+                    apkInstallSession = current.copy(
+                        stage = ApkInstallStage.FAILED,
+                        errorMessage = err.localizedMessage ?: "Gagal membuka pemasang APK sistem."
+                    )
+                )
+            }
+        }
+    }
+
+    fun checkApkInstallOutcome(
+        installedPackageName: String? = null,
+        forceMarkInstalled: Boolean = false,
+        showPendingToast: Boolean = false
+    ) {
+        val current = _uiState.value.apkInstallSession ?: return
+        if (current.stage != ApkInstallStage.INSTALLING) return
+        val app = getApplication<Application>()
+        val matchedByBroadcast = !installedPackageName.isNullOrBlank() &&
+            (current.packageName.isBlank() || current.packageName == installedPackageName)
+        val matchedByQuery = !current.isUpdate &&
+            current.packageName.isNotBlank() &&
+            ApkInstallerHelper.isPackageInstalled(app, current.packageName)
+
+        if (forceMarkInstalled || matchedByBroadcast || matchedByQuery) {
+            _uiState.update {
+                it.copy(
+                    apkInstallSession = current.copy(
+                        packageName = current.packageName.ifBlank { installedPackageName.orEmpty() },
+                        stage = ApkInstallStage.INSTALLED_ASK_DELETE,
+                        errorMessage = null
+                    )
+                )
+            }
+        } else if (showPendingToast) {
+            emitToast("Pemasangan belum dikesan selesai. Tekan 'Sudah Siap Dipasang' jika selesai.")
+        }
+    }
+
+    fun markApkInstalledManually() {
+        checkApkInstallOutcome(forceMarkInstalled = true)
+    }
+
+    fun confirmDeleteInstalledApk() {
+        val current = _uiState.value.apkInstallSession ?: return
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val result = withContext(Dispatchers.IO) {
+                ApkInstallerHelper.deleteApkFileAndReferences(app, current)
+            }
+            result.onSuccess { freedBytes ->
+                _uiState.update {
+                    it.copy(
+                        apkInstallSession = current.copy(
+                            fileSizeBytes = freedBytes,
+                            stage = ApkInstallStage.DELETED,
+                            errorMessage = null
+                        )
+                    )
+                }
+                if (_uiState.value.browserSource == BrowserSource.LOCAL_STORAGE) {
+                    val dirPath = _uiState.value.localCurrentDirPath
+                    if (dirPath.isNotBlank()) {
+                        val dir = File(dirPath)
+                        if (dir.exists() && dir.isDirectory) {
+                            loadLocalDirectory(dir)
+                        }
+                    }
+                }
+                emitToast("Fail APK '${current.fileName}' dipadam (${FormatUtils.formatBytes(freedBytes)} dibebaskan).")
+            }.onFailure { err ->
+                val message = err.localizedMessage ?: "Gagal memadam fail APK '${current.fileName}'."
+                _uiState.update {
+                    it.copy(
+                        apkInstallSession = current.copy(
+                            stage = ApkInstallStage.FAILED,
+                            errorMessage = message
+                        )
+                    )
+                }
+                emitToast(message)
+            }
+        }
+    }
+
+    fun keepInstalledApk() {
+        val current = _uiState.value.apkInstallSession ?: return
+        _uiState.update {
+            it.copy(
+                apkInstallSession = current.copy(
+                    stage = ApkInstallStage.KEPT,
+                    errorMessage = null
+                )
+            )
+        }
+        emitToast("Fail APK '${current.fileName}' disimpan.")
+    }
+
+    fun canLaunchInstalledApk(packageName: String): Boolean {
+        return ApkInstallerHelper.buildLaunchAppIntent(getApplication(), packageName) != null
+    }
+
+    fun launchInstalledApkApp() {
+        val pkg = _uiState.value.apkInstallSession?.packageName.orEmpty()
+        val app = getApplication<Application>()
+        val intent = ApkInstallerHelper.buildLaunchAppIntent(app, pkg)
+        if (intent == null) {
+            emitToast("Tiada skrin pelancaran ditemui untuk aplikasi ini.")
+            return
+        }
+        runCatching {
+            app.startActivity(intent)
+        }.onFailure {
+            emitToast("Gagal membuka aplikasi.")
+        }
     }
 
     private fun emitToast(message: String) {

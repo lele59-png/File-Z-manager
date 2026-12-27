@@ -1,12 +1,15 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -91,12 +94,14 @@ import com.example.data.local.PushHistoryEntity
 import com.example.ui.components.FileZBrandMark
 import com.example.ui.screens.AccountScreen
 import com.example.ui.screens.AiZeroScreen
+import com.example.ui.screens.ApkInstallerDialog
 import com.example.ui.screens.FilesScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.PushScreen
 import com.example.ui.screens.ShareScreen
 import com.example.ui.screens.SimulatorScreen
 import com.example.ui.screens.TermuxScreen
+import com.example.utils.ApkInstallStage
 import com.example.utils.LogExporter
 import kotlinx.coroutines.launch
 
@@ -125,17 +130,46 @@ fun FileZApp(
         viewModel.selectTab(AppTab.FILES)
     }
 
-    // Automatically re-check storage/notification permissions and check GitHub Actions builds on resume
+    // Automatically re-check storage/notification/APK permissions and check GitHub Actions builds on resume
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshStoragePermissionState()
                 viewModel.refreshNotificationPermissionState()
+                viewModel.refreshApkInstallPermission()
+                viewModel.checkApkInstallOutcome()
                 viewModel.checkAllReposForSuccessfulBuilds(forceImmediate = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Detect completed APK install/update immediately via system package broadcast
+    DisposableEffect(
+        uiState.apkInstallSession?.stage,
+        uiState.apkInstallSession?.packageName
+    ) {
+        val session = uiState.apkInstallSession
+        if (session?.stage == ApkInstallStage.INSTALLING) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    val pkg = intent?.data?.schemeSpecificPart
+                    viewModel.checkApkInstallOutcome(installedPackageName = pkg)
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addDataScheme("package")
+            }
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            onDispose {
+                runCatching { context.unregisterReceiver(receiver) }
+            }
+        } else {
+            onDispose { }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -205,6 +239,12 @@ fun FileZApp(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         viewModel.refreshStoragePermissionState()
+    }
+
+    val apkUnknownSourcesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.refreshApkInstallPermission()
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -741,6 +781,37 @@ fun FileZApp(
                 Spacer(modifier = Modifier.height(12.dp))
             }
         }
+    }
+
+    val activeApkSession = uiState.apkInstallSession
+    if (activeApkSession != null) {
+        val canLaunch = remember(activeApkSession.packageName, activeApkSession.stage) {
+            activeApkSession.packageName.isNotBlank() &&
+                viewModel.canLaunchInstalledApk(activeApkSession.packageName)
+        }
+        ApkInstallerDialog(
+            session = activeApkSession,
+            canLaunchInstalledApp = canLaunch,
+            onInstallClick = viewModel::startApkInstallation,
+            onGrantPermissionClick = {
+                runCatching {
+                    apkUnknownSourcesLauncher.launch(viewModel.buildApkUnknownSourcesIntent())
+                }.onFailure {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Sila benarkan 'Pasang aplikasi tidak diketahui' dalam Tetapan.")
+                    }
+                }
+            },
+            onCheckInstallStatus = {
+                viewModel.checkApkInstallOutcome(showPendingToast = true)
+            },
+            onMarkInstalledManually = viewModel::markApkInstalledManually,
+            onDeleteApkYes = viewModel::confirmDeleteInstalledApk,
+            onKeepApkNo = viewModel::keepInstalledApk,
+            onLaunchInstalledApp = viewModel::launchInstalledApkApp,
+            onRetry = viewModel::startApkInstallation,
+            onDismiss = viewModel::closeApkInstaller
+        )
     }
 }
 
