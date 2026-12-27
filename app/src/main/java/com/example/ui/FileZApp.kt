@@ -827,7 +827,8 @@ fun FileZApp(
         ApkInstallerDialog(
             session = activeApkSession,
             canLaunchInstalledApp = canLaunch,
-            onInstallClick = viewModel::startApkSessionInstall,
+            onInstallClick = launchApkSystemInstaller,
+            onUseSessionInstaller = viewModel::startApkSessionInstall,
             onUseSystemInstaller = launchApkSystemInstaller,
             onGrantPermissionClick = {
                 runCatching {
@@ -845,7 +846,7 @@ fun FileZApp(
             onDeleteApkYes = viewModel::confirmDeleteInstalledApk,
             onKeepApkNo = viewModel::keepInstalledApk,
             onLaunchInstalledApp = viewModel::launchInstalledApkApp,
-            onRetry = viewModel::startApkSessionInstall,
+            onRetry = launchApkSystemInstaller,
             onDismiss = viewModel::closeApkInstaller
         )
     }

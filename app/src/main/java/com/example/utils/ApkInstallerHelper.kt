@@ -41,7 +41,9 @@ data class ApkInstallSession(
     val installProgress: Float = 0f,
     val statusDetail: String = "",
     val androidVersionInfo: String = "",
-    val systemInstallerPackage: String = ""
+    val systemInstallerPackage: String = "",
+    val apkMinSdk: Int = 0,
+    val isCompatibleWithDevice: Boolean = true
 ) {
     val canDeleteOriginal: Boolean
         get() = (!filePath.isNullOrBlank() && !isTemporaryCopy) ||
@@ -60,7 +62,9 @@ object ApkInstallerHelper {
         "com.miui.packageinstaller",
         "com.samsung.android.packageinstaller",
         "com.oplus.packageinstaller",
-        "com.coloros.packageinstaller"
+        "com.coloros.packageinstaller",
+        "com.huawei.packageinstaller",
+        "com.vivo.packageinstaller"
     )
 
     fun isApkFileName(name: String): Boolean =
@@ -190,7 +194,7 @@ object ApkInstallerHelper {
             return baseIntent
         }
 
-        // Secondary fallback: probe known system installer packages directly
+        // Secondary fallback: probe known system installer packages directly via ACTION_VIEW
         for (pkg in KNOWN_SYSTEM_INSTALLER_PACKAGES) {
             val probe = Intent(baseIntent).apply { setPackage(pkg) }
             val resolved = probe.resolveActivity(pm)
@@ -201,6 +205,43 @@ object ApkInstallerHelper {
                 }
                 return probe
             }
+        }
+
+        // Tertiary fallback: ACTION_INSTALL_PACKAGE for OEM builds that prefer it
+        @Suppress("DEPRECATION")
+        val legacyInstallIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+            setData(uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (forResult) {
+                putExtra(Intent.EXTRA_RETURN_RESULT, true)
+            } else {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            putExtra(EXTRA_INTERNAL_INSTALL_LAUNCH, true)
+        }
+        val legacyCandidates = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(legacyInstallIntent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(legacyInstallIntent, 0)
+            }
+        }.getOrDefault(emptyList())
+            .filter { it.activityInfo != null && it.activityInfo.packageName != context.packageName }
+
+        val chosenLegacy = legacyCandidates.firstOrNull {
+            val pkg = it.activityInfo.packageName.lowercase()
+            pkg in KNOWN_SYSTEM_INSTALLER_PACKAGES || pkg.contains("packageinstaller")
+        } ?: legacyCandidates.firstOrNull()
+
+        if (chosenLegacy != null) {
+            val targetPkg = chosenLegacy.activityInfo.packageName
+            val targetCls = chosenLegacy.activityInfo.name
+            legacyInstallIntent.setClassName(targetPkg, targetCls)
+            runCatching {
+                context.grantUriPermission(targetPkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            return legacyInstallIntent
         }
 
         error(
@@ -258,6 +299,8 @@ object ApkInstallerHelper {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
             else @Suppress("DEPRECATION") info.versionCode.toLong()
         } ?: 0L
+        val apkMinSdk = archiveInfo?.applicationInfo?.minSdkVersion ?: 0
+        val isCompatible = apkMinSdk <= 0 || Build.VERSION.SDK_INT >= apkMinSdk
 
         val alreadyInstalled = pkgName.isNotBlank() && isPackageInstalled(context, pkgName)
         val initialStage = if (canRequestPackageInstalls(context)) {
@@ -280,7 +323,9 @@ object ApkInstallerHelper {
             isUpdate = alreadyInstalled,
             stage = initialStage,
             androidVersionInfo = androidLabel,
-            systemInstallerPackage = installerPkg
+            systemInstallerPackage = installerPkg,
+            apkMinSdk = apkMinSdk,
+            isCompatibleWithDevice = isCompatible
         )
     }
 

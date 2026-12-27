@@ -87,6 +87,7 @@ fun ApkInstallerDialog(
     session: ApkInstallSession,
     canLaunchInstalledApp: Boolean,
     onInstallClick: () -> Unit,
+    onUseSessionInstaller: () -> Unit = {},
     onUseSystemInstaller: () -> Unit = {},
     onGrantPermissionClick: () -> Unit,
     onCheckInstallStatus: () -> Unit,
@@ -367,6 +368,21 @@ fun ApkInstallerDialog(
                                     valueColor = InstallerMuted
                                 )
                             }
+                            if (session.apkMinSdk > 0) {
+                                MetadataRow(
+                                    label = "Keserasian",
+                                    value = if (session.isCompatibleWithDevice) {
+                                        "API ${session.apkMinSdk}+ · Serasi"
+                                    } else {
+                                        "Perlu API ${session.apkMinSdk}+"
+                                    },
+                                    valueColor = if (session.isCompatibleWithDevice) {
+                                        InstallerEmeraldGlow
+                                    } else {
+                                        InstallerCrimsonGlow
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -377,7 +393,10 @@ fun ApkInstallerDialog(
                         ApkInstallStage.READY -> {
                             ReadyStageSection(
                                 isUpdate = session.isUpdate,
+                                isCompatibleWithDevice = session.isCompatibleWithDevice,
+                                systemInstallerPackage = session.systemInstallerPackage,
                                 onInstallClick = onInstallClick,
+                                onUseSessionInstaller = onUseSessionInstaller,
                                 onCancel = onDismiss
                             )
                         }
@@ -671,19 +690,44 @@ private fun MetadataRow(
 @Composable
 private fun ReadyStageSection(
     isUpdate: Boolean,
+    isCompatibleWithDevice: Boolean,
+    systemInstallerPackage: String,
     onInstallClick: () -> Unit,
+    onUseSessionInstaller: () -> Unit,
     onCancel: () -> Unit
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
+        if (!isCompatibleWithDevice) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = InstallerCrimson.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, InstallerCrimsonGlow.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Amaran: APK ini memerlukan versi Android lebih baharu daripada peranti anda.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = InstallerText,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+
+        val engineHint = if (systemInstallerPackage.isNotBlank()) {
+            " ($systemInstallerPackage)"
+        } else {
+            ""
+        }
         Text(
             text = if (isUpdate) {
-                "Sedia untuk mengemas kini aplikasi melalui pemasang sistem Android."
+                "Sedia mengemas kini melalui pemasang sistem Android anda$engineHint."
             } else {
-                "Sedia untuk memasang APK ini. Selepas dipasang, anda boleh pilih padam atau simpan fail APK."
+                "Memasang terus melalui pemasang pakej sistem Android anda$engineHint. Selepas dipasang, anda boleh pilih padam atau simpan fail APK."
             },
             style = MaterialTheme.typography.bodySmall,
             color = InstallerMuted,
@@ -705,8 +749,30 @@ private fun ReadyStageSection(
             Icon(Icons.Rounded.InstallMobile, contentDescription = null)
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = if (isUpdate) "KEMAS KINI APK" else "PASANG APK",
-                fontWeight = FontWeight.Bold
+                text = if (isUpdate) "KEMAS KINI (SISTEM)" else "PASANG (PEMASANG SISTEM)",
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        OutlinedButton(
+            onClick = onUseSessionInstaller,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, InstallerEmerald.copy(alpha = 0.7f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = InstallerEmeraldGlow),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("apk_installer_session_install_button")
+        ) {
+            Icon(Icons.Rounded.Android, contentDescription = null)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Pasang Guna Sesi Dalam Apl",
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 

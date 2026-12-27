@@ -264,4 +264,50 @@ class ApkInstallerTest {
             .performClick()
         assertTrue(fallbackClicked)
     }
+
+    @Test
+    fun `ready stage exposes system package installer primary button and session option with compatibility badge`() {
+        var systemClicked = false
+        var sessionClicked = false
+        val readySession = ApkInstallSession(
+            fileName = "app-release.apk",
+            filePath = File(tempDir, "app-release.apk").absolutePath,
+            fileSizeBytes = 5_000_000L,
+            appLabel = "My App",
+            packageName = "com.example.myapp",
+            versionName = "1.0.0",
+            versionCode = 1L,
+            stage = ApkInstallStage.READY,
+            androidVersionInfo = ApkInstallerHelper.getAndroidVersionLabel(),
+            systemInstallerPackage = "com.miui.packageinstaller",
+            apkMinSdk = 24,
+            isCompatibleWithDevice = true
+        )
+
+        composeTestRule.setContent {
+            FileZManagerTheme(darkTheme = true) {
+                ApkInstallerDialog(
+                    session = readySession,
+                    canLaunchInstalledApp = false,
+                    onInstallClick = { systemClicked = true },
+                    onUseSessionInstaller = { sessionClicked = true },
+                    onGrantPermissionClick = {},
+                    onCheckInstallStatus = {},
+                    onMarkInstalledManually = {},
+                    onDeleteApkYes = {},
+                    onKeepApkNo = {},
+                    onLaunchInstalledApp = {},
+                    onRetry = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("API 24+ · Serasi").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("apk_installer_install_button").performScrollTo().assertIsDisplayed().performClick()
+        assertTrue(systemClicked)
+
+        composeTestRule.onNodeWithTag("apk_installer_session_install_button").performScrollTo().assertIsDisplayed().performClick()
+        assertTrue(sessionClicked)
+    }
 }
