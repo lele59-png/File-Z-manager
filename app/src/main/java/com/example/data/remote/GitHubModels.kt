@@ -214,3 +214,66 @@ data class GitHubCommitUser(
     @Json(name = "avatar_url") val avatarUrl: String? = null
 )
 
+@JsonClass(generateAdapter = true)
+data class GitHubWorkflowRunsResponse(
+    @Json(name = "total_count") val totalCount: Int = 0,
+    @Json(name = "workflow_runs") val workflowRuns: List<GitHubWorkflowRun> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubWorkflowRun(
+    val id: Long,
+    val name: String? = null,
+    @Json(name = "display_title") val displayTitle: String? = null,
+    @Json(name = "head_branch") val headBranch: String? = null,
+    @Json(name = "head_sha") val headSha: String = "",
+    val event: String = "",
+    val status: String = "", // "queued", "in_progress", "completed"
+    val conclusion: String? = null, // "success", "failure", "cancelled", "skipped", etc.
+    @Json(name = "run_number") val runNumber: Int = 0,
+    @Json(name = "html_url") val htmlUrl: String? = null,
+    @Json(name = "created_at") val createdAt: String? = null,
+    @Json(name = "updated_at") val updatedAt: String? = null,
+    val actor: GitHubWorkflowActor? = null
+) {
+    val label: String
+        get() = name?.takeIf { it.isNotBlank() }
+            ?: displayTitle?.takeIf { it.isNotBlank() }
+            ?: "Workflow #$runNumber"
+
+    val isCompletedSuccess: Boolean
+        get() = status.equals("completed", ignoreCase = true) &&
+            conclusion.equals("success", ignoreCase = true)
+}
+
+@JsonClass(generateAdapter = true)
+data class GitHubWorkflowActor(
+    val login: String,
+    @Json(name = "avatar_url") val avatarUrl: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubArtifactsResponse(
+    @Json(name = "total_count") val totalCount: Int = 0,
+    val artifacts: List<GitHubArtifact> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubArtifactWorkflowRef(
+    val id: Long? = null,
+    @Json(name = "head_branch") val headBranch: String? = null,
+    @Json(name = "head_sha") val headSha: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubArtifact(
+    val id: Long,
+    val name: String,
+    @Json(name = "size_in_bytes") val sizeInBytes: Long = 0L,
+    val expired: Boolean = false,
+    @Json(name = "archive_download_url") val archiveDownloadUrl: String,
+    @Json(name = "created_at") val createdAt: String? = null,
+    @Json(name = "updated_at") val updatedAt: String? = null,
+    @Json(name = "expires_at") val expiresAt: String? = null,
+    @Json(name = "workflow_run") val workflowRun: GitHubArtifactWorkflowRef? = null
+)

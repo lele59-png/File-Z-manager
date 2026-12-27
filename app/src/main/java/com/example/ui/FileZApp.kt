@@ -125,11 +125,13 @@ fun FileZApp(
         viewModel.selectTab(AppTab.FILES)
     }
 
-    // Automatically re-check storage permission and refresh phone storage when user returns from Settings
+    // Automatically re-check storage/notification permissions and check GitHub Actions builds on resume
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshStoragePermissionState()
+                viewModel.refreshNotificationPermissionState()
+                viewModel.checkAllReposForSuccessfulBuilds(forceImmediate = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -203,6 +205,25 @@ fun FileZApp(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         viewModel.refreshStoragePermissionState()
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshNotificationPermissionState()
+        if (granted) {
+            scope.launch {
+                snackbarHostState.showSnackbar("Notifikasi build GitHub Actions dibenarkan.")
+            }
+        }
+    }
+
+    val requestNotificationPermission: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.refreshNotificationPermissionState()
+        }
     }
 
     val requestStorageAccess: () -> Unit = {
@@ -576,6 +597,20 @@ fun FileZApp(
                                 onOpenRepoStats = viewModel::openRepoStats,
                                 onCloseRepoStats = viewModel::closeRepoStats,
                                 onRefreshRepoStats = viewModel::refreshRepoStats,
+                                onOpenRepoActions = viewModel::openGitHubActions,
+                                onOpenRepoActionsByFullName = viewModel::openGitHubActionsByFullName,
+                                onCloseRepoActions = viewModel::closeGitHubActions,
+                                onRefreshRepoActions = { viewModel.refreshGitHubActions() },
+                                onCheckActionsBuildsNow = { viewModel.checkAllReposForSuccessfulBuilds(forceImmediate = true) },
+                                onDismissActionsAlert = viewModel::dismissActionsAlert,
+                                onToggleActionsNotifications = viewModel::toggleActionsNotifications,
+                                onRequestNotificationPermission = requestNotificationPermission,
+                                onToggleActionsAutoExtract = viewModel::toggleActionsAutoExtract,
+                                onToggleExpandActionsRun = viewModel::toggleExpandWorkflowRun,
+                                onDownloadArtifact = viewModel::downloadGitHubArtifact,
+                                onOpenDownloadedArtifactFile = viewModel::openDownloadedArtifactFile,
+                                onShareDownloadedArtifactFile = viewModel::shareDownloadedArtifactFile,
+                                onBrowseArtifactFolder = viewModel::openArtifactFolderInFilesTab,
                                 onDirectRepoNameChange = viewModel::updateDirectRepoName,
                                 onDirectRepoDescChange = viewModel::updateDirectRepoDescription,
                                 onDirectRepoPrivateChange = viewModel::updateDirectRepoPrivate,

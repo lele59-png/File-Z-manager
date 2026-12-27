@@ -42,10 +42,19 @@ import com.example.data.share.WifiDirectItemProgress
 import com.example.data.share.WifiDirectPeer
 import com.example.data.share.WifiDirectSimState
 import com.example.data.share.WifiDirectTransferPhase
+import androidx.core.content.FileProvider
+import com.example.data.remote.ArtifactDownloadResult
+import com.example.data.remote.DownloadedArtifactFile
+import com.example.data.remote.GitHubArtifact
+import com.example.data.remote.GitHubArtifactDownloader
 import com.example.data.remote.GitHubClient
 import com.example.data.remote.GitHubCommitListItem
 import com.example.data.remote.GitHubContentItem
 import com.example.data.remote.GitHubRepo
+import com.example.data.remote.GitHubWorkflowRun
+import com.example.ui.screens.ActionsBuildAlert
+import com.example.ui.screens.ArtifactDownloadProgress
+import com.example.utils.GitHubActionsNotifier
 import com.example.data.repository.AuthenticatedAccount
 import com.example.data.repository.GitHubPushRepository
 import com.example.data.repository.PushLogEntry
@@ -73,6 +82,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -228,6 +238,23 @@ data class FileZUiState(
     val isLoadingRepoStats: Boolean = false,
     val repoStatsError: String? = null,
 
+    // GitHub Actions Build Notifications & Artifact Downloads
+    val actionsRepo: GitHubRepo? = null,
+    val actionsRuns: List<GitHubWorkflowRun> = emptyList(),
+    val actionsRepoArtifacts: List<GitHubArtifact> = emptyList(),
+    val actionsRunArtifactsMap: Map<Long, List<GitHubArtifact>> = emptyMap(),
+    val actionsLoadingRunArtifactsIds: Set<Long> = emptySet(),
+    val actionsExpandedRunId: Long? = null,
+    val isLoadingActions: Boolean = false,
+    val actionsError: String? = null,
+    val actionsNotificationsEnabled: Boolean = true,
+    val hasNotificationPermission: Boolean = true,
+    val actionsAutoExtractZip: Boolean = true,
+    val actionsActiveDownload: ArtifactDownloadProgress? = null,
+    val actionsDownloadedResults: Map<Long, ArtifactDownloadResult> = emptyMap(),
+    val actionsBuildAlerts: List<ActionsBuildAlert> = emptyList(),
+    val isCheckingActionsBackground: Boolean = false,
+
     // Activity Log per-file inspection
     val selectedHistoryForLogs: PushHistoryEntity? = null,
     val selectedHistoryFileLogs: List<PushFileLogEntity> = emptyList(),
@@ -290,6 +317,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val apiService = GitHubClient.createService { tokenStore.getToken() }
     private val repository = GitHubPushRepository(apiService, safManager, dao)
+    private val artifactDownloader = GitHubArtifactDownloader(
+        context = application,
+        tokenProvider = { tokenStore.getToken() }
+    )
     private val sharePackageHelper = SharePackageHelper(application, safManager)
     val llamaCppEngine = LlamaCppEngine(application)
     private val termuxEngine = TermuxEngine(application, llamaCppEngine)
@@ -316,7 +347,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ),
             showHiddenInBrowser = tokenStore.shouldIncludeHiddenFiles(),
             defaultBranch = tokenStore.getDefaultBranch(),
-            branchName = tokenStore.getDefaultBranch()
+            branchName = tokenStore.getDefaultBranch(),
+            actionsNotificationsEnabled = tokenStore.isActionsNotificationsEnabled(),
+            hasNotificationPermission = GitHubActionsNotifier.hasNotificationPermission(application)
         )
     )
     val uiState: StateFlow<FileZUiState> = _uiState.asStateFlow()
@@ -365,8 +398,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var wifiDirectSimJob: Job? = null
     private var storageAnalysisJob: Job? = null
     private var ggufDownloadJob: Job? = null
+    private var actionsMonitorJob: Job? = null
+    private var actionsDownloadJob: Job? = null
+    private var pendingDeepLinkActionsRepo: String? = null
+    private var pendingDeepLinkActionsRunId: Long? = null
 
     init {
+        GitHubActionsNotifier.ensureChannel(application)
         val existingToken = tokenStore.getToken()
         if (!existingToken.isNullOrBlank()) {
             _uiState.update { it.copy(tokenInput = existingToken, hasSavedToken = true) }
@@ -660,9 +698,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 commitHistoryError = null,
                 statsRepo = null,
                 repoStatsResult = null,
-                repoStatsError = null
+                repoStatsError = null,
+                actionsRepo = null,
+                actionsRuns = emptyList(),
+                actionsRepoArtifacts = emptyList(),
+                actionsRunArtifactsMap = emptyMap(),
+                actionsBuildAlerts = emptyList(),
+                actionsActiveDownload = null
             )
         }
+        actionsMonitorJob?.cancel()
+        actionsDownloadJob?.cancel()
         emitToast("Token diputuskan dari peranti.")
     }
 
@@ -685,6 +731,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         browsingRepo = keptBrowsing
                     )
                 }
+                val deepLinkRepo = pendingDeepLinkActionsRepo
+                if (deepLinkRepo != null) {
+                    val matched = repos.firstOrNull { it.fullName.equals(deepLinkRepo, ignoreCase = true) }
+                    if (matched != null) {
+                        val runId = pendingDeepLinkActionsRunId
+                        pendingDeepLinkActionsRepo = null
+                        pendingDeepLinkActionsRunId = null
+                        openGitHubActions(matched, autoExpandRunId = runId)
+                    }
+                }
+                startActionsBuildMonitor()
+                checkAllReposForSuccessfulBuilds(forceImmediate = false)
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoadingRepos = false) }
                 emitToast(err.localizedMessage ?: "Gagal memuat repositori.")
@@ -1666,6 +1724,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     refreshRepos()
                     if (_uiState.value.browsingRepo?.fullName == success.repoFullName) {
                         refreshRemoteDirectory()
+                    }
+                    viewModelScope.launch {
+                        delay(15_000L)
+                        checkAllReposForSuccessfulBuilds(forceImmediate = true, priorityRepoFullName = success.repoFullName)
                     }
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
@@ -3921,11 +3983,424 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---- GitHub Actions Build Notifications & Artifact Download ----
+
+    fun refreshNotificationPermissionState() {
+        val granted = GitHubActionsNotifier.hasNotificationPermission(getApplication())
+        _uiState.update { it.copy(hasNotificationPermission = granted) }
+    }
+
+    fun toggleActionsNotifications(enabled: Boolean) {
+        tokenStore.saveActionsNotificationsEnabled(enabled)
+        _uiState.update { it.copy(actionsNotificationsEnabled = enabled) }
+        if (enabled) {
+            startActionsBuildMonitor()
+            checkAllReposForSuccessfulBuilds(forceImmediate = true)
+            emitToast("Notifikasi build GitHub Actions diaktifkan.")
+        } else {
+            actionsMonitorJob?.cancel()
+            emitToast("Notifikasi build GitHub Actions dimatikan.")
+        }
+    }
+
+    fun toggleActionsAutoExtract(enabled: Boolean) {
+        _uiState.update { it.copy(actionsAutoExtractZip = enabled) }
+    }
+
+    fun dismissActionsAlert(runId: Long) {
+        _uiState.update { state ->
+            state.copy(actionsBuildAlerts = state.actionsBuildAlerts.filterNot { it.runId == runId })
+        }
+    }
+
+    fun handleActionsNotificationIntent(repoFullName: String?, runId: Long?) {
+        if (repoFullName.isNullOrBlank()) return
+        val cleanRunId = runId?.takeIf { it > 0L }
+        val existingRepo = _uiState.value.userRepos.firstOrNull {
+            it.fullName.equals(repoFullName, ignoreCase = true)
+        }
+        if (existingRepo != null) {
+            _uiState.update { it.copy(activeTab = AppTab.PUSH, pushSubTab = 1) }
+            openGitHubActions(existingRepo, autoExpandRunId = cleanRunId)
+        } else {
+            pendingDeepLinkActionsRepo = repoFullName
+            pendingDeepLinkActionsRunId = cleanRunId
+            _uiState.update { it.copy(activeTab = AppTab.PUSH, pushSubTab = 1) }
+            if (_uiState.value.account != null) {
+                refreshRepos()
+            }
+        }
+    }
+
+    fun openGitHubActions(repo: GitHubRepo, autoExpandRunId: Long? = null) {
+        _uiState.update { state ->
+            state.copy(
+                actionsRepo = repo,
+                actionsRuns = emptyList(),
+                actionsRepoArtifacts = emptyList(),
+                actionsRunArtifactsMap = emptyMap(),
+                actionsLoadingRunArtifactsIds = emptySet(),
+                actionsExpandedRunId = autoExpandRunId,
+                isLoadingActions = true,
+                actionsError = null,
+                actionsBuildAlerts = state.actionsBuildAlerts.filterNot {
+                    it.repoFullName.equals(repo.fullName, ignoreCase = true)
+                }
+            )
+        }
+        refreshGitHubActions(repo, autoExpandRunId)
+    }
+
+    fun openGitHubActionsByFullName(repoFullName: String, autoExpandRunId: Long? = null) {
+        val repo = _uiState.value.userRepos.firstOrNull {
+            it.fullName.equals(repoFullName, ignoreCase = true)
+        } ?: return
+        openGitHubActions(repo, autoExpandRunId)
+    }
+
+    fun closeGitHubActions() {
+        _uiState.update {
+            it.copy(
+                actionsRepo = null,
+                actionsExpandedRunId = null,
+                actionsError = null,
+                isLoadingActions = false
+            )
+        }
+    }
+
+    fun refreshGitHubActions(
+        targetRepo: GitHubRepo? = _uiState.value.actionsRepo,
+        autoExpandRunId: Long? = _uiState.value.actionsExpandedRunId
+    ) {
+        val repo = targetRepo ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingActions = true, actionsError = null) }
+            val runsRes = repository.fetchWorkflowRuns(repo.owner.login, repo.name, perPage = 25)
+            val artifactsRes = repository.fetchRepoArtifacts(repo.owner.login, repo.name)
+
+            if (_uiState.value.actionsRepo?.id != repo.id) return@launch
+
+            val runs = runsRes.getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingActions = false,
+                        actionsError = err.localizedMessage ?: "Gagal memuatkan workflow GitHub Actions."
+                    )
+                }
+                return@launch
+            }
+            val artifacts = artifactsRes.getOrDefault(emptyList())
+            val newlySucceeded = runs.filter { it.isCompletedSuccess }.map { it.id }
+            if (newlySucceeded.isNotEmpty()) {
+                tokenStore.markWorkflowRunIdsNotified(newlySucceeded)
+            }
+
+            val expandTarget = autoExpandRunId?.takeIf { id -> runs.any { it.id == id } }
+                ?: runs.firstOrNull { it.isCompletedSuccess }?.id
+
+            _uiState.update {
+                it.copy(
+                    isLoadingActions = false,
+                    actionsRuns = runs,
+                    actionsRepoArtifacts = artifacts,
+                    actionsExpandedRunId = expandTarget,
+                    actionsError = if (artifactsRes.isFailure) {
+                        "Workflow dimuat, tetapi gagal membaca artifact: ${artifactsRes.exceptionOrNull()?.localizedMessage.orEmpty()}"
+                    } else null
+                )
+            }
+
+            if (expandTarget != null) {
+                loadArtifactsForRun(repo, expandTarget)
+            }
+        }
+    }
+
+    fun toggleExpandWorkflowRun(runId: Long) {
+        val state = _uiState.value
+        val repo = state.actionsRepo ?: return
+        if (state.actionsExpandedRunId == runId) {
+            _uiState.update { it.copy(actionsExpandedRunId = null) }
+        } else {
+            _uiState.update { it.copy(actionsExpandedRunId = runId) }
+            if (runId !in state.actionsRunArtifactsMap) {
+                loadArtifactsForRun(repo, runId)
+            }
+        }
+    }
+
+    private fun loadArtifactsForRun(repo: GitHubRepo, runId: Long) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(actionsLoadingRunArtifactsIds = it.actionsLoadingRunArtifactsIds + runId)
+            }
+            repository.fetchRunArtifacts(repo.owner.login, repo.name, runId)
+                .onSuccess { list ->
+                    _uiState.update { state ->
+                        if (state.actionsRepo?.id != repo.id) return@update state
+                        state.copy(
+                            actionsRunArtifactsMap = state.actionsRunArtifactsMap + (runId to list),
+                            actionsLoadingRunArtifactsIds = state.actionsLoadingRunArtifactsIds - runId
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { state ->
+                        state.copy(
+                            actionsLoadingRunArtifactsIds = state.actionsLoadingRunArtifactsIds - runId
+                        )
+                    }
+                    emitToast(err.localizedMessage ?: "Gagal memuatkan fail artifact.")
+                }
+        }
+    }
+
+    fun downloadGitHubArtifact(artifact: GitHubArtifact) {
+        val state = _uiState.value
+        val repo = state.actionsRepo ?: return
+        if (state.actionsActiveDownload != null) {
+            emitToast("Tunggu muat turun semasa selesai.")
+            return
+        }
+        actionsDownloadJob?.cancel()
+        actionsDownloadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    actionsActiveDownload = ArtifactDownloadProgress(
+                        artifactId = artifact.id,
+                        downloadedBytes = 0L,
+                        totalBytes = artifact.sizeInBytes,
+                        statusText = "Menyediakan muat turun..."
+                    )
+                )
+            }
+            artifactDownloader.downloadArtifact(
+                repoFullName = repo.fullName,
+                artifact = artifact,
+                autoExtractZip = _uiState.value.actionsAutoExtractZip
+            ) { downloaded, total, statusText ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        actionsActiveDownload = ArtifactDownloadProgress(
+                            artifactId = artifact.id,
+                            downloadedBytes = downloaded,
+                            totalBytes = total,
+                            statusText = statusText
+                        )
+                    )
+                }
+            }.onSuccess { result ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        actionsActiveDownload = null,
+                        actionsDownloadedResults = cur.actionsDownloadedResults + (artifact.id to result)
+                    )
+                }
+                GitHubActionsNotifier.notifyArtifactDownloaded(
+                    context = getApplication(),
+                    repoFullName = repo.fullName,
+                    artifactName = artifact.name,
+                    extractedCount = result.extractedFiles.size
+                )
+                val msg = if (result.extractedFiles.isNotEmpty()) {
+                    "'${artifact.name}' selesai (${result.extractedFiles.size} fail diekstrak ke Downloads)!"
+                } else {
+                    "'${result.zipFile.name}' selesai dimuat turun ke Downloads!"
+                }
+                emitToast(msg)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.update { cur -> cur.copy(actionsActiveDownload = null) }
+                emitToast(err.localizedMessage ?: "Gagal memuat turun artifact.")
+            }
+        }
+    }
+
+    fun openDownloadedArtifactFile(file: DownloadedArtifactFile) {
+        val target = File(file.absolutePath)
+        if (!target.exists()) {
+            emitToast("Fail tidak ditemui di peranti.")
+            return
+        }
+        val app = getApplication<Application>()
+        val uri = runCatching {
+            FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", target)
+        }.getOrElse {
+            emitToast("Gagal membuka fail: ${it.localizedMessage}")
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, file.mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            app.startActivity(Intent.createChooser(intent, "Buka ${file.name}").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            emitToast("Tiada aplikasi ditemui untuk membuka '${file.name}'. Fail telah disimpan di Downloads.")
+        }
+    }
+
+    fun shareDownloadedArtifactFile(file: DownloadedArtifactFile) {
+        val target = File(file.absolutePath)
+        if (!target.exists()) {
+            emitToast("Fail tidak ditemui di peranti.")
+            return
+        }
+        val app = getApplication<Application>()
+        val uri = runCatching {
+            FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", target)
+        }.getOrElse {
+            emitToast("Gagal berkongsi fail: ${it.localizedMessage}")
+            return
+        }
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = file.mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        viewModelScope.launch {
+            _shareIntentEvents.emit(Intent.createChooser(sendIntent, "Kongsi ${file.name}"))
+        }
+    }
+
+    fun openArtifactFolderInFilesTab(folderPath: String) {
+        val dir = File(folderPath)
+        if (!dir.exists() || !dir.isDirectory) {
+            emitToast("Folder muat turun tidak ditemui.")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                actionsRepo = null,
+                activeTab = AppTab.FILES,
+                browserSource = BrowserSource.LOCAL_STORAGE,
+                localCurrentDirPath = dir.absolutePath
+            )
+        }
+        loadLocalDirectory(dir)
+    }
+
+    fun startActionsBuildMonitor() {
+        actionsMonitorJob?.cancel()
+        if (_uiState.value.account == null || !_uiState.value.actionsNotificationsEnabled) return
+        actionsMonitorJob = viewModelScope.launch {
+            while (true) {
+                delay(45_000L)
+                if (_uiState.value.account != null && _uiState.value.actionsNotificationsEnabled) {
+                    checkAllReposForSuccessfulBuilds(forceImmediate = false)
+                }
+            }
+        }
+    }
+
+    fun checkAllReposForSuccessfulBuilds(
+        forceImmediate: Boolean,
+        priorityRepoFullName: String? = null
+    ) {
+        val state = _uiState.value
+        if (state.account == null || state.userRepos.isEmpty()) return
+        if (!state.actionsNotificationsEnabled && !forceImmediate) return
+        if (state.isCheckingActionsBackground) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingActionsBackground = true) }
+            try {
+                val baseList = buildList {
+                    if (!priorityRepoFullName.isNullOrBlank()) {
+                        state.userRepos.firstOrNull {
+                            it.fullName.equals(priorityRepoFullName, ignoreCase = true)
+                        }?.let { add(it) }
+                    }
+                    state.browsingRepo?.let { add(it) }
+                    addAll(state.userRepos)
+                }.distinctBy { it.id }.take(6)
+
+                val knownIds = tokenStore.getNotifiedWorkflowRunIds()
+                val isFirstInit = !tokenStore.isActionsBaselineInitialized()
+                val newlyFoundIds = mutableSetOf<Long>()
+                val newAlerts = mutableListOf<ActionsBuildAlert>()
+
+                for (repo in baseList) {
+                    val runs = repository.fetchWorkflowRuns(repo.owner.login, repo.name, perPage = 10)
+                        .getOrNull() ?: continue
+                    val successfulRuns = runs.filter { it.isCompletedSuccess }
+                    if (successfulRuns.isEmpty()) continue
+
+                    if (isFirstInit && !forceImmediate) {
+                        newlyFoundIds += successfulRuns.map { it.id }
+                        continue
+                    }
+
+                    val freshRuns = successfulRuns.filter { it.id !in knownIds }
+                    val candidateRuns = if (forceImmediate && freshRuns.isEmpty()) {
+                        // On manual check, surface the latest run in-app if not already alerted
+                        successfulRuns.take(1).filter { r ->
+                            _uiState.value.actionsBuildAlerts.none { it.runId == r.id }
+                        }
+                    } else {
+                        freshRuns.take(2)
+                    }
+
+                    for (run in candidateRuns) {
+                        val artifactCount = repository.fetchRunArtifacts(repo.owner.login, repo.name, run.id)
+                            .getOrNull()
+                            ?.count { !it.expired }
+                            ?: 0
+                        newlyFoundIds += run.id
+                        newAlerts += ActionsBuildAlert(
+                            runId = run.id,
+                            repoFullName = repo.fullName,
+                            repoName = repo.name,
+                            workflowLabel = run.label,
+                            runNumber = run.runNumber,
+                            branch = run.headBranch ?: repo.defaultBranch,
+                            artifactCount = artifactCount,
+                            timestampLabel = run.updatedAt.orEmpty().replace("T", " ").removeSuffix("Z").take(16)
+                        )
+                        if (run.id !in knownIds) {
+                            GitHubActionsNotifier.notifySuccessfulBuild(
+                                context = getApplication(),
+                                repoFullName = repo.fullName,
+                                run = run,
+                                artifactCount = artifactCount
+                            )
+                        }
+                    }
+                }
+
+                if (isFirstInit) {
+                    tokenStore.setActionsBaselineInitialized(true)
+                }
+                if (newlyFoundIds.isNotEmpty()) {
+                    tokenStore.markWorkflowRunIdsNotified(newlyFoundIds)
+                }
+                if (newAlerts.isNotEmpty()) {
+                    _uiState.update { cur ->
+                        val merged = (newAlerts + cur.actionsBuildAlerts)
+                            .distinctBy { it.runId }
+                            .take(10)
+                        cur.copy(actionsBuildAlerts = merged)
+                    }
+                    val first = newAlerts.first()
+                    val extra = if (first.artifactCount > 0) " (${first.artifactCount} fail sedia)" else ""
+                    emitToast("Build berjaya · ${first.repoName}: ${first.workflowLabel} #${first.runNumber}$extra")
+                } else if (forceImmediate) {
+                    emitToast("Tiada build baharu yang berjaya dikesan buat masa ini.")
+                }
+            } finally {
+                _uiState.update { it.copy(isCheckingActionsBackground = false) }
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         wifiDirectSimJob?.cancel()
         storageAnalysisJob?.cancel()
         ggufDownloadJob?.cancel()
+        actionsMonitorJob?.cancel()
+        actionsDownloadJob?.cancel()
         webShareServer.stop()
         localLlamaServer.destroy()
     }

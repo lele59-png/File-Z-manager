@@ -82,6 +82,8 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.files.StagedFile
+import com.example.data.remote.DownloadedArtifactFile
+import com.example.data.remote.GitHubArtifact
 import com.example.data.remote.GitHubContentItem
 import com.example.data.remote.GitHubRepo
 import com.example.data.repository.PushStage
@@ -154,6 +156,20 @@ fun PushScreen(
     onOpenRepoStats: (GitHubRepo, String) -> Unit,
     onCloseRepoStats: () -> Unit,
     onRefreshRepoStats: () -> Unit,
+    onOpenRepoActions: (GitHubRepo, Long?) -> Unit,
+    onOpenRepoActionsByFullName: (String, Long?) -> Unit,
+    onCloseRepoActions: () -> Unit,
+    onRefreshRepoActions: () -> Unit,
+    onCheckActionsBuildsNow: () -> Unit,
+    onDismissActionsAlert: (Long) -> Unit,
+    onToggleActionsNotifications: (Boolean) -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onToggleActionsAutoExtract: (Boolean) -> Unit,
+    onToggleExpandActionsRun: (Long) -> Unit,
+    onDownloadArtifact: (GitHubArtifact) -> Unit,
+    onOpenDownloadedArtifactFile: (DownloadedArtifactFile) -> Unit,
+    onShareDownloadedArtifactFile: (DownloadedArtifactFile) -> Unit,
+    onBrowseArtifactFolder: (String) -> Unit,
     onDirectRepoNameChange: (String) -> Unit,
     onDirectRepoDescChange: (String) -> Unit,
     onDirectRepoPrivateChange: (Boolean) -> Unit,
@@ -257,6 +273,20 @@ fun PushScreen(
                 onOpenRepoStats = onOpenRepoStats,
                 onCloseRepoStats = onCloseRepoStats,
                 onRefreshRepoStats = onRefreshRepoStats,
+                onOpenRepoActions = onOpenRepoActions,
+                onOpenRepoActionsByFullName = onOpenRepoActionsByFullName,
+                onCloseRepoActions = onCloseRepoActions,
+                onRefreshRepoActions = onRefreshRepoActions,
+                onCheckActionsBuildsNow = onCheckActionsBuildsNow,
+                onDismissActionsAlert = onDismissActionsAlert,
+                onToggleActionsNotifications = onToggleActionsNotifications,
+                onRequestNotificationPermission = onRequestNotificationPermission,
+                onToggleActionsAutoExtract = onToggleActionsAutoExtract,
+                onToggleExpandActionsRun = onToggleExpandActionsRun,
+                onDownloadArtifact = onDownloadArtifact,
+                onOpenDownloadedArtifactFile = onOpenDownloadedArtifactFile,
+                onShareDownloadedArtifactFile = onShareDownloadedArtifactFile,
+                onBrowseArtifactFolder = onBrowseArtifactFolder,
                 onDirectRepoNameChange = onDirectRepoNameChange,
                 onDirectRepoDescChange = onDirectRepoDescChange,
                 onDirectRepoPrivateChange = onDirectRepoPrivateChange,
@@ -273,6 +303,53 @@ fun PushScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.weight(1f)
             ) {
+
+        // GitHub Actions Successful Build Alert Banner (if any)
+        if (uiState.actionsBuildAlerts.isNotEmpty()) {
+            val latest = uiState.actionsBuildAlerts.first()
+            item {
+                Surface(
+                    onClick = { onOpenRepoActionsByFullName(latest.repoFullName, latest.runId) },
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("push_actions_success_banner")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Build Berjaya · ${latest.repoName}",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "${latest.workflowLabel} #${latest.runNumber} · Ketuk untuk muat turun fail",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        IconButton(onClick = { onDismissActionsAlert(latest.runId) }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Tutup",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         // Token / Account Status Strip
         item {

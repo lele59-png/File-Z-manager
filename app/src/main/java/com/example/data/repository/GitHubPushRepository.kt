@@ -13,12 +13,14 @@ import com.example.data.remote.CreateRepoRequest
 import com.example.data.remote.CreateTreeRequest
 import com.example.data.remote.DeleteContentRequest
 import com.example.data.remote.GitHubApiService
+import com.example.data.remote.GitHubArtifact
 import com.example.data.remote.GitHubBranchInfo
 import com.example.data.remote.GitHubClient
 import com.example.data.remote.GitHubCommitListItem
 import com.example.data.remote.GitHubContentItem
 import com.example.data.remote.GitHubRepo
 import com.example.data.remote.GitHubUser
+import com.example.data.remote.GitHubWorkflowRun
 import com.example.data.remote.GitTreeEntry
 import com.example.data.remote.PutContentRequest
 import com.example.data.remote.UpdateRefRequest
@@ -1477,6 +1479,47 @@ class GitHubPushRepository(
         val segments = cleaned.split('/').map { it.trim() }
         if (segments.any { it.isEmpty() || it == "." || it == ".." }) return ""
         return segments.joinToString("/")
+    }
+
+    suspend fun fetchWorkflowRuns(
+        owner: String,
+        repo: String,
+        perPage: Int = 25
+    ): Result<List<GitHubWorkflowRun>> {
+        return runCatching {
+            val response = api.listWorkflowRuns(owner, repo, perPage)
+            if (!response.isSuccessful) {
+                error(GitHubClient.parseErrorMessage(response))
+            }
+            response.body()?.workflowRuns.orEmpty()
+        }
+    }
+
+    suspend fun fetchRunArtifacts(
+        owner: String,
+        repo: String,
+        runId: Long
+    ): Result<List<GitHubArtifact>> {
+        return runCatching {
+            val response = api.listRunArtifacts(owner, repo, runId)
+            if (!response.isSuccessful) {
+                error(GitHubClient.parseErrorMessage(response))
+            }
+            response.body()?.artifacts.orEmpty()
+        }
+    }
+
+    suspend fun fetchRepoArtifacts(
+        owner: String,
+        repo: String
+    ): Result<List<GitHubArtifact>> {
+        return runCatching {
+            val response = api.listRepoArtifacts(owner, repo)
+            if (!response.isSuccessful) {
+                error(GitHubClient.parseErrorMessage(response))
+            }
+            response.body()?.artifacts.orEmpty()
+        }
     }
 
     companion object {

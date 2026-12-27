@@ -94,6 +94,37 @@ class SecureTokenStore(context: Context) {
     fun getDefaultBranch(): String =
         prefs.getString(KEY_DEFAULT_BRANCH, "main")?.trim()?.ifEmpty { "main" } ?: "main"
 
+    fun saveActionsNotificationsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ACTIONS_NOTIF_ENABLED, enabled).apply()
+    }
+
+    fun isActionsNotificationsEnabled(): Boolean =
+        prefs.getBoolean(KEY_ACTIONS_NOTIF_ENABLED, true)
+
+    fun getNotifiedWorkflowRunIds(): Set<Long> {
+        val raw = prefs.getString(KEY_NOTIFIED_RUN_IDS, "").orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return raw.split(',').mapNotNull { it.trim().toLongOrNull() }.toSet()
+    }
+
+    fun markWorkflowRunIdsNotified(newIds: Collection<Long>) {
+        if (newIds.isEmpty()) return
+        val merged = (getNotifiedWorkflowRunIds() + newIds)
+            .toList()
+            .sortedDescending()
+            .take(200)
+        prefs.edit()
+            .putString(KEY_NOTIFIED_RUN_IDS, merged.joinToString(","))
+            .apply()
+    }
+
+    fun isActionsBaselineInitialized(): Boolean =
+        prefs.getBoolean(KEY_ACTIONS_BASELINE_INIT, false)
+
+    fun setActionsBaselineInitialized(initialized: Boolean) {
+        prefs.edit().putBoolean(KEY_ACTIONS_BASELINE_INIT, initialized).apply()
+    }
+
     private fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null)
@@ -130,5 +161,8 @@ class SecureTokenStore(context: Context) {
         private const val KEY_EXCLUDE_NODE_MODULES = "exclude_node_modules"
         private const val KEY_INCLUDE_HIDDEN = "include_hidden_files"
         private const val KEY_DEFAULT_BRANCH = "default_github_branch"
+        private const val KEY_ACTIONS_NOTIF_ENABLED = "actions_notif_enabled"
+        private const val KEY_NOTIFIED_RUN_IDS = "actions_notified_run_ids"
+        private const val KEY_ACTIONS_BASELINE_INIT = "actions_baseline_init"
     }
 }

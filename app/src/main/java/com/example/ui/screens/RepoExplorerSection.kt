@@ -44,6 +44,8 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NoteAdd
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -82,6 +84,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.remote.DownloadedArtifactFile
+import com.example.data.remote.GitHubArtifact
 import com.example.data.remote.GitHubContentItem
 import com.example.data.remote.GitHubRepo
 import com.example.ui.FileZUiState
@@ -126,6 +130,20 @@ fun RepoExplorerSection(
     onOpenRepoStats: (GitHubRepo, String) -> Unit,
     onCloseRepoStats: () -> Unit,
     onRefreshRepoStats: () -> Unit,
+    onOpenRepoActions: (GitHubRepo, Long?) -> Unit,
+    onOpenRepoActionsByFullName: (String, Long?) -> Unit,
+    onCloseRepoActions: () -> Unit,
+    onRefreshRepoActions: () -> Unit,
+    onCheckActionsBuildsNow: () -> Unit,
+    onDismissActionsAlert: (Long) -> Unit,
+    onToggleActionsNotifications: (Boolean) -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onToggleActionsAutoExtract: (Boolean) -> Unit,
+    onToggleExpandActionsRun: (Long) -> Unit,
+    onDownloadArtifact: (GitHubArtifact) -> Unit,
+    onOpenDownloadedArtifactFile: (DownloadedArtifactFile) -> Unit,
+    onShareDownloadedArtifactFile: (DownloadedArtifactFile) -> Unit,
+    onBrowseArtifactFolder: (String) -> Unit,
     onDirectRepoNameChange: (String) -> Unit,
     onDirectRepoDescChange: (String) -> Unit,
     onDirectRepoPrivateChange: (Boolean) -> Unit,
@@ -257,6 +275,113 @@ fun RepoExplorerSection(
                                 contentDescription = "Cipta Repo Baharu",
                                 tint = MaterialTheme.colorScheme.onPrimaryContainer
                             )
+                        }
+                    }
+                }
+            }
+
+            // GitHub Actions Monitor Strip + Successful Build Alert Cards
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = if (uiState.actionsNotificationsEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (uiState.actionsNotificationsEnabled) {
+                                "Notifikasi Build Actions: Aktif"
+                            } else {
+                                "Notifikasi Build Actions: Dimatikan"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = onCheckActionsBuildsNow,
+                            enabled = !uiState.isCheckingActionsBackground,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("actions_check_now_button")
+                        ) {
+                            if (uiState.isCheckingActionsBackground) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = if (uiState.isCheckingActionsBackground) "Menyemak..." else "Semak Build",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (uiState.actionsBuildAlerts.isNotEmpty()) {
+                items(uiState.actionsBuildAlerts, key = { "alert_${it.runId}" }) { alert ->
+                    Surface(
+                        onClick = { onOpenRepoActionsByFullName(alert.repoFullName, alert.runId) },
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("actions_alert_card_${alert.runId}")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Build Berjaya · ${alert.repoName}",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "${alert.workflowLabel} #${alert.runNumber} (${alert.branch})" +
+                                        if (alert.artifactCount > 0) " · ${alert.artifactCount} fail sedia" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { onDismissActionsAlert(alert.runId) },
+                                modifier = Modifier.testTag("dismiss_actions_alert_${alert.runId}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Tutup notifikasi build",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
                         }
                     }
                 }
@@ -407,6 +532,17 @@ fun RepoExplorerSection(
                                     )
                                 }
                                 IconButton(
+                                    onClick = { onOpenRepoActions(repo, null) },
+                                    modifier = Modifier.testTag("repo_actions_button_${repo.name}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayCircle,
+                                        contentDescription = "GitHub Actions ${repo.name}",
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
                                     onClick = { onOpenRepoStats(repo, repo.defaultBranch) },
                                     modifier = Modifier.testTag("repo_stats_button_${repo.name}")
                                 ) {
@@ -546,6 +682,16 @@ fun RepoExplorerSection(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { onOpenRepoActions(browsingRepo, null) },
+                                modifier = Modifier.testTag("browsing_repo_actions_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayCircle,
+                                    contentDescription = "GitHub Actions",
+                                    tint = MaterialTheme.colorScheme.secondary
                                 )
                             }
                             IconButton(
@@ -1037,6 +1183,37 @@ fun RepoExplorerSection(
             errorMessage = uiState.repoStatsError,
             onDismiss = onCloseRepoStats,
             onRefresh = onRefreshRepoStats
+        )
+    }
+
+    // ---- GitHub Actions Workflow Runs & Artifacts Dialog ----
+    val actionsRepo = uiState.actionsRepo
+    if (actionsRepo != null) {
+        GitHubActionsDialog(
+            repo = actionsRepo,
+            runs = uiState.actionsRuns,
+            repoArtifacts = uiState.actionsRepoArtifacts,
+            runArtifactsMap = uiState.actionsRunArtifactsMap,
+            loadingRunArtifactsIds = uiState.actionsLoadingRunArtifactsIds,
+            expandedRunId = uiState.actionsExpandedRunId,
+            isLoading = uiState.isLoadingActions,
+            errorMessage = uiState.actionsError,
+            notificationsEnabled = uiState.actionsNotificationsEnabled,
+            hasNotificationPermission = uiState.hasNotificationPermission,
+            autoExtractZip = uiState.actionsAutoExtractZip,
+            activeDownload = uiState.actionsActiveDownload,
+            downloadedResults = uiState.actionsDownloadedResults,
+            onDismiss = onCloseRepoActions,
+            onRefresh = onRefreshRepoActions,
+            onToggleNotifications = onToggleActionsNotifications,
+            onRequestNotificationPermission = onRequestNotificationPermission,
+            onToggleAutoExtract = onToggleActionsAutoExtract,
+            onToggleExpandRun = onToggleExpandActionsRun,
+            onDownloadArtifact = onDownloadArtifact,
+            onOpenDownloadedFile = onOpenDownloadedArtifactFile,
+            onShareDownloadedFile = onShareDownloadedArtifactFile,
+            onBrowseLocalFolder = onBrowseArtifactFolder,
+            onOpenUrl = onOpenUrl
         )
     }
 

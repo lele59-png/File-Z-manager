@@ -160,4 +160,26 @@ interface GitHubApiService {
         @Path("owner") owner: String,
         @Path("repo") repo: String
     ): Response<Unit>
+
+    @GET("repos/{owner}/{repo}/actions/runs")
+    suspend fun listWorkflowRuns(
+        @Path("owner") owner: String,
+        @Path("repo") repo: String,
+        @Query("per_page") perPage: Int = 25
+    ): Response<GitHubWorkflowRunsResponse>
+
+    @GET("repos/{owner}/{repo}/actions/runs/{runId}/artifacts")
+    suspend fun listRunArtifacts(
+        @Path("owner") owner: String,
+        @Path("repo") repo: String,
+        @Path("runId") runId: Long,
+        @Query("per_page") perPage: Int = 50
+    ): Response<GitHubArtifactsResponse>
+
+    @GET("repos/{owner}/{repo}/actions/artifacts")
+    suspend fun listRepoArtifacts(
+        @Path("owner") owner: String,
+        @Path("repo") repo: String,
+        @Query("per_page") perPage: Int = 50
+    ): Response<GitHubArtifactsResponse>
 }
