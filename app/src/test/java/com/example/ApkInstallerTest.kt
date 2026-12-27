@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import android.content.pm.PackageInstaller
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -11,6 +12,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.ui.screens.ApkInstallerDialog
 import com.example.ui.theme.FileZManagerTheme
 import com.example.utils.ApkInstallSession
+import com.example.utils.ApkInstallSessionManager
 import com.example.utils.ApkInstallStage
 import com.example.utils.ApkInstallerHelper
 import org.junit.After
@@ -160,5 +162,106 @@ class ApkInstallerTest {
         composeTestRule.onNodeWithTag("apk_installer_mark_installed_button").performScrollTo().assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
         assertTrue(manualConfirmed)
+    }
+
+    @Test
+    fun `inspectApkFile marks 0 byte apk as failed with clear error message`() {
+        val emptyApk = File(tempDir, "broken.apk").apply { createNewFile() }
+        val session = ApkInstallerHelper.inspectApkFile(context, emptyApk)
+        assertEquals(ApkInstallStage.FAILED, session.stage)
+        assertEquals(0L, session.fileSizeBytes)
+        assertTrue(session.errorMessage.orEmpty().contains("0 B"))
+    }
+
+    @Test
+    fun `isOwnFileProviderUri rejects our own fileprovider authority to prevent self looping`() {
+        val ownUri = android.net.Uri.parse("content://${context.packageName}.fileprovider/cache_files/apk_installer/app.apk")
+        val externalUri = android.net.Uri.parse("content://com.android.providers.downloads.documents/document/42")
+        assertTrue(ApkInstallerHelper.isOwnFileProviderUri(context, ownUri))
+        assertFalse(ApkInstallerHelper.isOwnFileProviderUri(context, externalUri))
+    }
+
+    @Test
+    fun `copyApkUriToCache refuses own fileprovider uri without overwriting cache`() {
+        val ownUri = android.net.Uri.parse("content://${context.packageName}.fileprovider/cache_files/apk_installer/test.apk")
+        val result = ApkInstallerHelper.copyApkUriToCache(context, ownUri)
+        assertEquals(null, result)
+    }
+
+    @Test
+    fun `mapFailureMessage produces clear Malay diagnostics for PackageInstaller errors`() {
+        assertTrue(
+            ApkInstallSessionManager.mapFailureMessage(
+                PackageInstaller.STATUS_FAILURE_CONFLICT,
+                "INSTALL_FAILED_UPDATE_INCOMPATIBLE"
+            ).contains("tandatangan", ignoreCase = true)
+        )
+        assertTrue(
+            ApkInstallSessionManager.mapFailureMessage(
+                PackageInstaller.STATUS_FAILURE_STORAGE,
+                ""
+            ).contains("storan", ignoreCase = true)
+        )
+        assertTrue(
+            ApkInstallSessionManager.mapFailureMessage(
+                PackageInstaller.STATUS_FAILURE_INCOMPATIBLE,
+                ""
+            ).contains("versi Android", ignoreCase = true)
+        )
+        assertTrue(
+            ApkInstallSessionManager.mapFailureMessage(
+                PackageInstaller.STATUS_FAILURE_INVALID,
+                ""
+            ).contains("rosak", ignoreCase = true)
+        )
+    }
+
+    @Test
+    fun `installer shows android version info live progress and system fallback on failure`() {
+        var fallbackClicked = false
+        val failedSession = ApkInstallSession(
+            fileName = "SpiritFighter-debug.apk",
+            filePath = File(tempDir, "SpiritFighter-debug.apk").absolutePath,
+            fileSizeBytes = 10_000_000L,
+            appLabel = "SpiritFighter",
+            packageName = "com.example.spiritfighter",
+            versionName = "1.2.0",
+            versionCode = 12L,
+            stage = ApkInstallStage.FAILED,
+            errorMessage = "Konflik tandatangan dikesan.",
+            androidVersionInfo = ApkInstallerHelper.getAndroidVersionLabel(),
+            systemInstallerPackage = "com.miui.packageinstaller"
+        )
+
+        composeTestRule.setContent {
+            FileZManagerTheme(darkTheme = true) {
+                ApkInstallerDialog(
+                    session = failedSession,
+                    canLaunchInstalledApp = false,
+                    onInstallClick = {},
+                    onUseSystemInstaller = { fallbackClicked = true },
+                    onGrantPermissionClick = {},
+                    onCheckInstallStatus = {},
+                    onMarkInstalledManually = {},
+                    onDeleteApkYes = {},
+                    onKeepApkNo = {},
+                    onLaunchInstalledApp = {},
+                    onRetry = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText(ApkInstallerHelper.getAndroidVersionLabel())
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("com.miui.packageinstaller")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("apk_installer_system_fallback_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        assertTrue(fallbackClicked)
     }
 }

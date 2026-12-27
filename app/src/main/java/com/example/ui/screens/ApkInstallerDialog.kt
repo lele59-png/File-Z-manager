@@ -87,6 +87,7 @@ fun ApkInstallerDialog(
     session: ApkInstallSession,
     canLaunchInstalledApp: Boolean,
     onInstallClick: () -> Unit,
+    onUseSystemInstaller: () -> Unit = {},
     onGrantPermissionClick: () -> Unit,
     onCheckInstallStatus: () -> Unit,
     onMarkInstalledManually: () -> Unit,
@@ -352,6 +353,20 @@ fun ApkInstallerDialog(
                                 value = if (session.isUpdate) "Kemas Kini Aplikasi" else "Pemasangan Baharu",
                                 valueColor = if (session.isUpdate) InstallerEmeraldGlow else InstallerText
                             )
+                            if (session.androidVersionInfo.isNotBlank()) {
+                                MetadataRow(
+                                    label = "Sistem",
+                                    value = session.androidVersionInfo,
+                                    valueColor = InstallerEmeraldGlow
+                                )
+                            }
+                            if (session.systemInstallerPackage.isNotBlank()) {
+                                MetadataRow(
+                                    label = "Enjin",
+                                    value = session.systemInstallerPackage,
+                                    valueColor = InstallerMuted
+                                )
+                            }
                         }
                     }
 
@@ -377,6 +392,8 @@ fun ApkInstallerDialog(
                         ApkInstallStage.INSTALLING -> {
                             InstallingStageSection(
                                 cyclePhase = cyclePhase,
+                                installProgress = session.installProgress,
+                                statusDetail = session.statusDetail,
                                 onCheckInstallStatus = onCheckInstallStatus,
                                 onMarkInstalledManually = onMarkInstalledManually,
                                 onDismiss = onDismiss
@@ -426,6 +443,7 @@ fun ApkInstallerDialog(
                                 errorMessage = session.errorMessage
                                     ?: "Pemasangan tidak dapat diteruskan. Sila cuba lagi.",
                                 onRetry = onRetry,
+                                onUseSystemInstaller = onUseSystemInstaller,
                                 onDismiss = onDismiss
                             )
                         }
@@ -764,41 +782,63 @@ private fun NeedsPermissionSection(
 @Composable
 private fun InstallingStageSection(
     cyclePhase: Float,
+    installProgress: Float,
+    statusDetail: String,
     onCheckInstallStatus: () -> Unit,
     onMarkInstalledManually: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val clampedProgress = installProgress.coerceIn(0f, 1f)
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        // Animated cycling Red -> Black -> Green progress bar
+        // Animated cycling Red -> Black -> Green progress bar (real percentage when active)
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(8.dp)
+                .height(10.dp)
                 .clip(RoundedCornerShape(999.dp))
         ) {
             val barWidth = size.width
             drawRect(color = InstallerBlack, size = size)
-            val offsetFraction = (cyclePhase / 3f).coerceIn(0f, 1f)
-            val segWidth = barWidth * 0.45f
-            val startX = offsetFraction * (barWidth + segWidth) - segWidth
-            val barBrush = Brush.horizontalGradient(
-                colors = listOf(InstallerCrimsonGlow, InstallerObsidian, InstallerEmeraldGlow),
-                startX = startX,
-                endX = startX + segWidth
-            )
-            drawRect(
-                brush = barBrush,
-                topLeft = Offset(startX, 0f),
-                size = Size(segWidth, size.height)
-            )
+            if (clampedProgress > 0f) {
+                val fillWidth = (barWidth * clampedProgress).coerceAtLeast(12.dp.toPx().coerceAtMost(barWidth))
+                val fillBrush = Brush.horizontalGradient(
+                    colors = listOf(InstallerCrimsonGlow, InstallerEmeraldGlow),
+                    startX = 0f,
+                    endX = fillWidth
+                )
+                drawRect(
+                    brush = fillBrush,
+                    topLeft = Offset.Zero,
+                    size = Size(fillWidth, size.height)
+                )
+            } else {
+                val offsetFraction = (cyclePhase / 3f).coerceIn(0f, 1f)
+                val segWidth = barWidth * 0.45f
+                val startX = offsetFraction * (barWidth + segWidth) - segWidth
+                val barBrush = Brush.horizontalGradient(
+                    colors = listOf(InstallerCrimsonGlow, InstallerObsidian, InstallerEmeraldGlow),
+                    startX = startX,
+                    endX = startX + segWidth
+                )
+                drawRect(
+                    brush = barBrush,
+                    topLeft = Offset(startX, 0f),
+                    size = Size(segWidth, size.height)
+                )
+            }
         }
 
+        val percentLabel = if (clampedProgress > 0f) {
+            "${(clampedProgress * 100f).toInt()}% · "
+        } else {
+            ""
+        }
         Text(
-            text = "Sedang memasang APK… Selesaikan pengesahan pada skrin pemasang Android. Animasi warna merah, hitam dan hijau akan berjalan sehingga selesai.",
+            text = "$percentLabel${statusDetail.ifBlank { "Sedang memasang APK melalui PackageInstaller Android…" }}",
             style = MaterialTheme.typography.bodySmall,
             color = InstallerText,
             textAlign = TextAlign.Center
@@ -1064,6 +1104,7 @@ private fun ResultStageSection(
 private fun FailedStageSection(
     errorMessage: String,
     onRetry: () -> Unit,
+    onUseSystemInstaller: () -> Unit,
     onDismiss: () -> Unit
 ) {
     Column(
@@ -1100,6 +1141,21 @@ private fun FailedStageSection(
             Icon(Icons.Rounded.Refresh, contentDescription = null)
             Spacer(modifier = Modifier.width(8.dp))
             Text("Cuba Lagi", fontWeight = FontWeight.Bold)
+        }
+
+        OutlinedButton(
+            onClick = onUseSystemInstaller,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, InstallerEmerald.copy(alpha = 0.75f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = InstallerEmeraldGlow),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("apk_installer_system_fallback_button")
+        ) {
+            Icon(Icons.Rounded.InstallMobile, contentDescription = null)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Guna Pemasang Sistem Android")
         }
 
         TextButton(

@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -188,6 +189,22 @@ fun FileZApp(
         }
     }
 
+    LaunchedEffect(Unit) {
+        viewModel.apkConfirmIntentEvents.collect { confirmIntent ->
+            runCatching {
+                context.startActivity(confirmIntent)
+            }.onFailure {
+                runCatching {
+                    context.startActivity(Intent(confirmIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.onFailure { err ->
+                    viewModel.onApkInstallLaunchFailed(
+                        err.localizedMessage ?: "Gagal membuka dialog pengesahan pemasangan Android."
+                    )
+                }
+            }
+        }
+    }
+
     val openFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -245,6 +262,24 @@ fun FileZApp(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         viewModel.refreshApkInstallPermission()
+    }
+
+    val apkSystemInstallerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.onApkInstallActivityResult(resultOk = result.resultCode == Activity.RESULT_OK)
+    }
+
+    val launchApkSystemInstaller: () -> Unit = {
+        val intent = viewModel.prepareApkInstallIntent(forResult = true)
+        if (intent != null) {
+            viewModel.markApkInstallLaunched()
+            runCatching {
+                apkSystemInstallerLauncher.launch(intent)
+            }.onFailure { err ->
+                viewModel.onApkInstallLaunchFailed(err.localizedMessage)
+            }
+        }
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -792,7 +827,8 @@ fun FileZApp(
         ApkInstallerDialog(
             session = activeApkSession,
             canLaunchInstalledApp = canLaunch,
-            onInstallClick = viewModel::startApkInstallation,
+            onInstallClick = viewModel::startApkSessionInstall,
+            onUseSystemInstaller = launchApkSystemInstaller,
             onGrantPermissionClick = {
                 runCatching {
                     apkUnknownSourcesLauncher.launch(viewModel.buildApkUnknownSourcesIntent())
@@ -809,7 +845,7 @@ fun FileZApp(
             onDeleteApkYes = viewModel::confirmDeleteInstalledApk,
             onKeepApkNo = viewModel::keepInstalledApk,
             onLaunchInstalledApp = viewModel::launchInstalledApkApp,
-            onRetry = viewModel::startApkInstallation,
+            onRetry = viewModel::startApkSessionInstall,
             onDismiss = viewModel::closeApkInstaller
         )
     }

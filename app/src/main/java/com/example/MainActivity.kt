@@ -62,8 +62,14 @@ class MainActivity : ComponentActivity() {
 
     private fun extractIncomingApkUri(intent: Intent?): Uri? {
         if (intent?.action != Intent.ACTION_VIEW) return null
+        if (intent.getBooleanExtra(ApkInstallerHelper.EXTRA_INTERNAL_INSTALL_LAUNCH, false)) {
+            return null
+        }
         val uri = intent.data ?: return null
-        val isApkMime = intent.type.equals("application/vnd.android.package-archive", ignoreCase = true)
+        if (ApkInstallerHelper.isOwnFileProviderUri(this, uri)) {
+            return null
+        }
+        val isApkMime = intent.type.equals(ApkInstallerHelper.APK_MIME_TYPE, ignoreCase = true)
         val isApkExt = uri.lastPathSegment?.let(ApkInstallerHelper::isApkFileName) == true
         return if (isApkMime || isApkExt) uri else null
     }

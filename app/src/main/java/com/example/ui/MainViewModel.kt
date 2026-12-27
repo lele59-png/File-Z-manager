@@ -76,7 +76,10 @@ import com.example.data.termux.TermuxOutputLine
 import com.example.data.termux.TermuxUiState
 import com.example.data.termux.TermuxWorkspaceMode
 import com.example.ui.screens.TermuxExtraKey
+import com.example.utils.ApkInstallCallbackEvent
+import com.example.utils.ApkInstallEventBus
 import com.example.utils.ApkInstallSession
+import com.example.utils.ApkInstallSessionManager
 import com.example.utils.ApkInstallStage
 import com.example.utils.ApkInstallerHelper
 import com.example.utils.FormatUtils
@@ -399,6 +402,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _shareIntentEvents = MutableSharedFlow<Intent>()
     val shareIntentEvents = _shareIntentEvents.asSharedFlow()
 
+    private val _apkConfirmIntentEvents = MutableSharedFlow<Intent>(extraBufferCapacity = 8)
+    val apkConfirmIntentEvents = _apkConfirmIntentEvents.asSharedFlow()
+
     private var pushJob: Job? = null
     private var stagingJob: Job? = null
     private var wifiDirectSimJob: Job? = null
@@ -418,6 +424,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         refreshStoragePermissionState()
         initAiZeroAndTermux()
+        observeApkInstallEvents()
     }
 
     fun selectTab(tab: AppTab) {
@@ -4474,9 +4481,183 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun closeApkInstaller() {
         val current = _uiState.value.apkInstallSession
         _uiState.update { it.copy(apkInstallSession = null) }
+        if (current != null && current.activeSessionId > 0) {
+            ApkInstallSessionManager.abandonSessionQuietly(getApplication(), current.activeSessionId)
+        }
         if (current != null && current.isTemporaryCopy && !current.filePath.isNullOrBlank()) {
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { File(current.filePath).delete() }
+            }
+        }
+    }
+
+    private fun observeApkInstallEvents() {
+        viewModelScope.launch {
+            ApkInstallEventBus.events.collect { event ->
+                val current = _uiState.value.apkInstallSession ?: return@collect
+                when (event) {
+                    is ApkInstallCallbackEvent.ProgressChanged -> {
+                        if (current.stage == ApkInstallStage.INSTALLING) {
+                            _uiState.update {
+                                val latest = it.apkInstallSession ?: return@update it
+                                if (latest.stage != ApkInstallStage.INSTALLING) return@update it
+                                it.copy(
+                                    apkInstallSession = latest.copy(
+                                        activeSessionId = if (event.sessionId > 0) event.sessionId else latest.activeSessionId,
+                                        installProgress = event.progress.coerceIn(0f, 1f),
+                                        statusDetail = event.statusText
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    is ApkInstallCallbackEvent.PendingUserAction -> {
+                        _uiState.update {
+                            val latest = it.apkInstallSession ?: return@update it
+                            it.copy(
+                                apkInstallSession = latest.copy(
+                                    activeSessionId = if (event.sessionId > 0) event.sessionId else latest.activeSessionId,
+                                    installProgress = 0.94f,
+                                    statusDetail = "Menunggu pengesahan keselamatan Android...",
+                                    stage = ApkInstallStage.INSTALLING,
+                                    errorMessage = null
+                                )
+                            )
+                        }
+                        _apkConfirmIntentEvents.emit(event.confirmIntent)
+                    }
+
+                    is ApkInstallCallbackEvent.Success -> {
+                        _uiState.update {
+                            val latest = it.apkInstallSession ?: return@update it
+                            it.copy(
+                                apkInstallSession = latest.copy(
+                                    packageName = latest.packageName.ifBlank { event.packageName },
+                                    stage = ApkInstallStage.INSTALLED_ASK_DELETE,
+                                    activeSessionId = -1,
+                                    installProgress = 1f,
+                                    statusDetail = "",
+                                    errorMessage = null
+                                )
+                            )
+                        }
+                    }
+
+                    is ApkInstallCallbackEvent.Aborted -> {
+                        _uiState.update {
+                            val latest = it.apkInstallSession ?: return@update it
+                            it.copy(
+                                apkInstallSession = latest.copy(
+                                    stage = ApkInstallStage.READY,
+                                    activeSessionId = -1,
+                                    installProgress = 0f,
+                                    statusDetail = "",
+                                    errorMessage = null
+                                )
+                            )
+                        }
+                        emitToast(event.message)
+                    }
+
+                    is ApkInstallCallbackEvent.Failure -> {
+                        _uiState.update {
+                            val latest = it.apkInstallSession ?: return@update it
+                            it.copy(
+                                apkInstallSession = latest.copy(
+                                    stage = ApkInstallStage.FAILED,
+                                    activeSessionId = -1,
+                                    installProgress = 0f,
+                                    statusDetail = "",
+                                    errorMessage = event.message
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun startApkSessionInstall() {
+        val current = _uiState.value.apkInstallSession ?: return
+        val app = getApplication<Application>()
+        if (!ApkInstallerHelper.canRequestPackageInstalls(app)) {
+            _uiState.update {
+                it.copy(
+                    apkInstallSession = current.copy(
+                        stage = ApkInstallStage.NEEDS_PERMISSION,
+                        errorMessage = null
+                    )
+                )
+            }
+            return
+        }
+        val path = current.filePath
+        val apkFile = if (!path.isNullOrBlank()) File(path) else null
+        if (apkFile == null || !apkFile.exists()) {
+            _uiState.update {
+                it.copy(
+                    apkInstallSession = current.copy(
+                        stage = ApkInstallStage.FAILED,
+                        errorMessage = "Fail APK tidak ditemui di '${current.fileName}'."
+                    )
+                )
+            }
+            return
+        }
+        if (apkFile.length() <= 0L) {
+            _uiState.update {
+                it.copy(
+                    apkInstallSession = current.copy(
+                        fileSizeBytes = 0L,
+                        stage = ApkInstallStage.FAILED,
+                        errorMessage = "Fail APK '${current.fileName}' kosong (0 B) atau rosak. Sila buka semula fail APK asal."
+                    )
+                )
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                apkInstallSession = current.copy(
+                    stage = ApkInstallStage.INSTALLING,
+                    installProgress = 0.02f,
+                    statusDetail = "Memulakan PackageInstaller ${ApkInstallerHelper.getAndroidVersionLabel()}...",
+                    errorMessage = null
+                )
+            )
+        }
+
+        viewModelScope.launch {
+            val result = ApkInstallSessionManager.startSessionInstall(
+                context = app,
+                apkFile = apkFile,
+                packageName = current.packageName
+            )
+            result.onSuccess { sessionId ->
+                _uiState.update { state ->
+                    val latest = state.apkInstallSession ?: return@update state
+                    if (latest.stage != ApkInstallStage.INSTALLING) return@update state
+                    state.copy(
+                        apkInstallSession = latest.copy(activeSessionId = sessionId)
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { state ->
+                    val latest = state.apkInstallSession ?: return@update state
+                    state.copy(
+                        apkInstallSession = latest.copy(
+                            stage = ApkInstallStage.FAILED,
+                            activeSessionId = -1,
+                            installProgress = 0f,
+                            statusDetail = "",
+                            errorMessage = err.localizedMessage
+                                ?: "Sesi PackageInstaller gagal dimulakan. Anda boleh cuba 'Guna Pemasang Sistem'."
+                        )
+                    )
+                }
             }
         }
     }
@@ -4496,14 +4677,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startApkInstallation() {
-        val current = _uiState.value.apkInstallSession ?: return
+    fun prepareApkInstallIntent(forResult: Boolean): Intent? {
+        val current = _uiState.value.apkInstallSession ?: return null
         val app = getApplication<Application>()
         if (!ApkInstallerHelper.canRequestPackageInstalls(app)) {
             _uiState.update {
                 it.copy(apkInstallSession = current.copy(stage = ApkInstallStage.NEEDS_PERMISSION, errorMessage = null))
             }
-            return
+            return null
         }
         val path = current.filePath
         val apkFile = if (!path.isNullOrBlank()) File(path) else null
@@ -4516,29 +4697,107 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
-            return
+            return null
         }
-        runCatching {
-            val installIntent = ApkInstallerHelper.buildInstallIntent(app, apkFile)
-            app.startActivity(installIntent)
-        }.onSuccess {
+        if (apkFile.length() <= 0L) {
             _uiState.update {
                 it.copy(
                     apkInstallSession = current.copy(
-                        stage = ApkInstallStage.INSTALLING,
-                        errorMessage = null
+                        fileSizeBytes = 0L,
+                        stage = ApkInstallStage.FAILED,
+                        errorMessage = "Fail APK '${current.fileName}' kosong (0 B) atau rosak. Sila buka semula fail APK asal."
                     )
                 )
             }
+            return null
+        }
+        return runCatching {
+            ApkInstallerHelper.buildInstallIntent(app, apkFile, forResult = forResult)
         }.onFailure { err ->
             _uiState.update {
                 it.copy(
                     apkInstallSession = current.copy(
                         stage = ApkInstallStage.FAILED,
-                        errorMessage = err.localizedMessage ?: "Gagal membuka pemasang APK sistem."
+                        errorMessage = err.localizedMessage ?: "Pemasang sistem Android tidak dapat dibuka."
                     )
                 )
             }
+        }.getOrNull()
+    }
+
+    fun markApkInstallLaunched() {
+        val current = _uiState.value.apkInstallSession ?: return
+        _uiState.update {
+            it.copy(
+                apkInstallSession = current.copy(
+                    stage = ApkInstallStage.INSTALLING,
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    fun onApkInstallLaunchFailed(message: String?) {
+        val current = _uiState.value.apkInstallSession ?: return
+        _uiState.update {
+            it.copy(
+                apkInstallSession = current.copy(
+                    stage = ApkInstallStage.FAILED,
+                    errorMessage = message ?: "Gagal membuka pemasang APK sistem."
+                )
+            )
+        }
+    }
+
+    fun onApkInstallActivityResult(resultOk: Boolean) {
+        val current = _uiState.value.apkInstallSession ?: return
+        if (current.stage != ApkInstallStage.INSTALLING) return
+        if (resultOk) {
+            _uiState.update {
+                it.copy(
+                    apkInstallSession = current.copy(
+                        stage = ApkInstallStage.INSTALLED_ASK_DELETE,
+                        errorMessage = null
+                    )
+                )
+            }
+            return
+        }
+        val app = getApplication<Application>()
+        val installedNow = !current.isUpdate &&
+            current.packageName.isNotBlank() &&
+            ApkInstallerHelper.isPackageInstalled(app, current.packageName)
+        if (installedNow) {
+            _uiState.update {
+                it.copy(
+                    apkInstallSession = current.copy(
+                        stage = ApkInstallStage.INSTALLED_ASK_DELETE,
+                        errorMessage = null
+                    )
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    apkInstallSession = current.copy(
+                        stage = ApkInstallStage.READY,
+                        errorMessage = null
+                    )
+                )
+            }
+            emitToast("Pemasangan dibatalkan atau belum disahkan. Tekan PASANG APK untuk cuba lagi.")
+        }
+    }
+
+    fun startApkInstallation() {
+        val installIntent = prepareApkInstallIntent(forResult = false) ?: return
+        val app = getApplication<Application>()
+        runCatching {
+            app.startActivity(installIntent)
+        }.onSuccess {
+            markApkInstallLaunched()
+        }.onFailure { err ->
+            onApkInstallLaunchFailed(err.localizedMessage)
         }
     }
 
